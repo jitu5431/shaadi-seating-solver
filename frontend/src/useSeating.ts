@@ -27,7 +27,8 @@ export type LoadStatus = 'loading' | 'ready' | 'missing' | 'error';
  * - loading: it SUCCEEDED, and the page is fetching the plan it saved;
  * - saved: the page shows that plan, checked to be the one this run saved.
  * And how a run can end otherwise:
- * - failed: the execution FAILED, and the server saved nothing;
+ * - failed: the execution FAILED, and the latest plan is not one it saved (or the page could
+ *   not check: then saveUnknown is set);
  * - refused: the API refused the request (4xx), so nothing started;
  * - unknown: the page lost contact, or stopped waiting, so it cannot tell what happened;
  * - unverified: the latest plan is not confirmed as the one this run saved.
@@ -71,6 +72,8 @@ export interface Run {
   timedOut?: boolean;
   /** A check on the run is in progress. */
   checking?: boolean;
+  /** For a failed run: the page could not check whether it saved a plan before it failed. */
+  saveUnknown?: boolean;
   times: RunTimes;
 }
 
@@ -237,7 +240,9 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
       let failures = 0;
       for (let poll = 0; current.status === 'RUNNING'; poll++) {
         if (now() - started > maxWaitMs) throw new TimedOut();
-        await wait(pollMs ?? POLL_SCHEDULE_MS[poll] ?? POLL_MS);
+        // After a failed ask, back off (with jitter, so many pages do not ask in step).
+        const backoff = failures > 0 ? Math.min(POLL_MS * 2 ** failures, 8_000) * (0.5 + Math.random() / 2) : null;
+        await wait(pollMs ?? backoff ?? POLL_SCHEDULE_MS[poll] ?? POLL_MS);
         try {
           current = await api.getExecution(current.executionId);
           failures = 0;
@@ -256,6 +261,7 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
   const fetchSaved = useCallback(
     async (succeeded: Run): Promise<boolean> => {
       const done = succeeded.execution!;
+      const expected = done.result?.version ?? succeeded.version;
       let latest: Plan;
       try {
         const [p, e] = await Promise.all([api.getLatestPlan(eventId), api.getEvent(eventId)]);
@@ -268,7 +274,7 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
         update({ ...succeeded, phase: 'unknown', lostAt: 'load', checking: false, message: errorMessage(error) });
         return false;
       }
-      const verified = latest.executionId === done.executionId && latest.version === done.result?.version;
+      const verified = latest.executionId === done.executionId && latest.version === expected;
       update({
         ...succeeded,
         phase: verified ? 'saved' : 'unverified',
@@ -281,6 +287,20 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
       return verified;
     },
     [api, eventId, show, update],
+  );
+
+  /** After a run FAILED: the latest plan if this run saved it, 'no' if it did not, or
+   * 'unknown' if the page could not ask. */
+  const savedBy = useCallback(
+    async (done: Execution): Promise<Plan | 'no' | 'unknown'> => {
+      try {
+        const latest = await api.getLatestPlan(eventId);
+        return latest.executionId === done.executionId ? latest : 'no';
+      } catch (error) {
+        return isNotFound(error) ? 'no' : 'unknown';
+      }
+    },
+    [api, eventId],
   );
 
   /** Follow an accepted run to its end, then show what it saved. */
@@ -306,7 +326,35 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
       }
       const times = { ...accepted.times, finished: now() };
       if (done.status === 'FAILED' || !done.result) {
-        update({ ...accepted, phase: 'failed', execution: done, checking: false, lostAt: undefined, message: done.error ?? 'The run ended without a plan.', times });
+        // A run can fail after its save went through (the save step's answer was lost): only
+        // the latest plan can tell. Never report "nothing was saved" without checking.
+        const saved = await savedBy(done);
+        if (typeof saved === 'object') {
+          const found: Run = {
+            ...accepted,
+            phase: 'loading',
+            execution: { ...done, result: null },
+            version: saved.version,
+            checking: false,
+            lostAt: undefined,
+            message: `The server reported an error at the end of the run, but the run did save plan version ${saved.version}.`,
+            times,
+          };
+          update(found);
+          const verified = await fetchSaved(found);
+          if (verified) update({ ...runRef.current!, message: found.message });
+          return verified;
+        }
+        update({
+          ...accepted,
+          phase: 'failed',
+          execution: done,
+          checking: false,
+          lostAt: undefined,
+          saveUnknown: saved === 'unknown',
+          message: done.error ?? 'The run ended without a plan.',
+          times,
+        });
         return false;
       }
       const succeeded: Run = {
@@ -323,7 +371,7 @@ export function useSeating(api: Api, eventId: string, options: SeatingOptions = 
       update(succeeded);
       return fetchSaved(succeeded);
     },
-    [follow, fetchSaved, maxWaitMs, update],
+    [follow, fetchSaved, maxWaitMs, savedBy, update],
   );
 
   /** Send the request that starts a run, then follow it. */

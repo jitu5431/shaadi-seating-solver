@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import sampleText from '../../data/sample_event.json?raw';
 import App from './App';
 import { defaultPenalties } from './benchmark';
@@ -252,16 +252,138 @@ describe('App: a late RSVP', () => {
         '(26 users x 2), but the accessible tables hold only 50 seats (5 tables).',
     };
     const server = rsvpServer(ok(failed));
+    server.reply('GET /events/demo/plans/latest', ok(solvePlanFixture())); // a failed RSVP saves no plan
     const user = renderApp(server);
     await sendExampleRsvp(user);
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByRole('heading')).toHaveTextContent('“Sharma family” could not be seated');
     expect(alert).toHaveTextContent('Not enough accessible space');
+    // The page checked the latest plan before saying so.
     expect(alert).toHaveTextContent('Nothing was saved: the previous plan is unchanged.');
     expect(screen.getByRole('heading', { name: /Seating quality/ })).toHaveTextContent('plan version 1');
     expect(screen.getByText('Plan version 1')).toBeInTheDocument();
     expect(screen.queryByTestId('comparison')).toBeNull();
     expect(outcome()).toHaveAttribute('data-outcome', 'failed');
+  });
+});
+
+describe('App: a run that fails while saving', () => {
+  const failedWhileSaving = (): Execution => ({
+    ...response<Execution>('rsvp-done'),
+    status: 'FAILED',
+    result: null,
+    error:
+      'The database did not confirm the save, so it is not known whether the new plan was saved. ' +
+      'Reload the latest plan to check before trying again.',
+  });
+
+  it('shows the plan the run saved before it failed, and says what happened', async () => {
+    const server = rsvpServer(ok(failedWhileSaving())); // the latest plan is the RSVP's own: the save went through
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+    expect(await savedRsvp()).toBeInTheDocument();
+    expect(screen.getByText('The server reported an error at the end of the run, but the run did save plan version 2.')).toBeInTheDocument();
+    expect(outcome()).toHaveAttribute('data-outcome', 'saved');
+    expect(screen.getByTestId('comparison')).toBeInTheDocument();
+  });
+
+  it('never says that nothing was saved when it could not check', async () => {
+    const server = rsvpServer(ok(failedWhileSaving()));
+    const user = renderApp(server);
+    await screen.findByText('Plan version 1');
+    server.goOffline('GET /events/demo/plans/latest', 1);
+    await sendExampleRsvp(user);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('it is not known whether the new plan was saved');
+    expect(alert).toHaveTextContent('The page could not check whether anything was saved');
+    expect(alert).not.toHaveTextContent('Nothing was saved');
+  });
+});
+
+describe('App: the public demo, where each visitor works on an own copy', () => {
+  const SESSION = response<{ eventId: string }>('session').eventId;
+  const publicHealth = ok({ ...response<object>('health'), access: 'sessions' });
+  const addressEvent = () => new URLSearchParams(window.location.search).get('event');
+
+  function publicServer(extra: Parameters<typeof fakeServer>[0] = {}) {
+    return fakeServer({
+      'GET /health': publicHealth,
+      'POST /sessions': example('session'),
+      [`GET /events/${SESSION}`]: ok(eventFixture()),
+      [`GET /events/${SESSION}/plans/latest`]: noPlanYet,
+      ...extra,
+    });
+  }
+
+  function open(server: FakeServer) {
+    const user = userEvent.setup();
+    render(<App api={server.api} pollMs={5} />);
+    return user;
+  }
+
+  afterEach(() => window.history.replaceState(null, '', '/'));
+
+  it('makes a copy of the sample for the visitor and keeps it in the address', async () => {
+    const server = publicServer();
+    open(server);
+    expect(await screen.findByText('your demo copy')).toBeInTheDocument();
+    expect(await generate()).toBeEnabled();
+    expect(addressEvent()).toBe(SESSION);
+    expect(posts(server, 'POST /sessions')).toBe(1);
+    expect(server.calls.some((c) => c.key.endsWith('/seed'))).toBe(false);
+  });
+
+  it('comes back to the same copy', async () => {
+    window.history.replaceState(null, '', `/?event=${SESSION}`);
+    const server = publicServer();
+    open(server);
+    expect(await screen.findByText('your demo copy')).toBeInTheDocument();
+    expect(posts(server, 'POST /sessions')).toBe(0);
+  });
+
+  it('makes a copy instead of opening a shared event', async () => {
+    window.history.replaceState(null, '', '/?event=demo');
+    const server = publicServer();
+    open(server);
+    expect(await screen.findByText('your demo copy')).toBeInTheDocument();
+    expect(addressEvent()).toBe(SESSION);
+    expect(server.calls.some((c) => c.key === 'GET /events/demo')).toBe(false);
+  });
+
+  it('offers a new copy, never loading the sample, when the copy has expired', async () => {
+    const gone = `session-${'a'.repeat(24)}`;
+    window.history.replaceState(null, '', `/?event=${gone}`);
+    const server = publicServer({
+      [`GET /events/${gone}`]: { status: 404, body: { error: { code: 'not_found', message: `There is no event '${gone}'.` } } },
+    });
+    const user = open(server);
+    expect(await screen.findByRole('heading', { name: 'This demo copy is no longer here' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load the sample guests' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Start a new demo copy' }));
+    expect(await screen.findByText('your demo copy')).toBeInTheDocument();
+    expect(addressEvent()).toBe(SESSION);
+  });
+
+  it('says so when the copy cannot be made, and tries again on request', async () => {
+    const busy = { status: 503, body: { error: { code: 'service_unavailable', message: 'The database is busy.' } } };
+    const server = publicServer({ 'POST /sessions': [busy, example('session')] });
+    const user = open(server);
+    expect(await screen.findByRole('heading', { name: 'Your copy of the sample could not be made' })).toBeInTheDocument();
+    expect(screen.getByText('The database is busy.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('your demo copy')).toBeInTheDocument();
+  });
+
+  it('runs locally as before when the API is open', async () => {
+    window.history.replaceState(null, '', '/?event=demo');
+    const server = fakeServer({
+      'GET /health': example('health'),
+      'GET /events/demo': ok(eventFixture()),
+      'GET /events/demo/plans/latest': noPlanYet,
+    });
+    open(server);
+    expect(await screen.findByText('demo')).toBeInTheDocument();
+    expect(posts(server, 'POST /sessions')).toBe(0);
   });
 });
 

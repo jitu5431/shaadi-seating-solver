@@ -81,7 +81,8 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>): FakeServer 
   }
 
   return {
-    api: createApi(BASE_URL, fetchFn as typeof fetch),
+    // No retries here: these tests are about how the page handles each answer; api.test.ts covers the retries.
+    api: createApi(BASE_URL, fetchFn as typeof fetch, { retries: 0 }),
     calls,
     lastBody(key) {
       return [...calls].reverse().find((c) => c.key === key)?.body;

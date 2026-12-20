@@ -156,9 +156,12 @@ function Outcome({ run, hasPlan, busy, onCheckAgain, onDismiss }: Omit<Props, 'h
           <p className="outcome-title">
             <Icon name="check" className="outcome-icon" />
             {run.kind === 'solve'
-              ? `Saved as plan version ${run.version}. Total soft penalty ${formatScore(result?.score ?? 0)} (lower is better).`
+              ? result
+                ? `Saved as plan version ${run.version}. Total soft penalty ${formatScore(result.score)} (lower is better).`
+                : `Saved as plan version ${run.version}.`
               : `Saved as plan version ${run.version}: ${party} is seated. The comparison with version ${run.baseVersion} is below.`}
           </p>
+          {run.message && <p className="outcome-note">{run.message}</p>}
           {proof && (
             <p className="outcome-note">
               The {proof.attempts} attempts ran in parallel: their solver times add up to {formatSeconds(proof.solverSeconds)}, but the
@@ -178,7 +181,13 @@ function Outcome({ run, hasPlan, busy, onCheckAgain, onDismiss }: Omit<Props, 'h
             {run.kind === 'solve' ? 'The run ended without a seating plan' : `${capitalise(party)} could not be seated`}
           </h3>
           <p className="failure-reason">{run.message}</p>
-          <p>{hasPlan ? 'Nothing was saved: the previous plan is unchanged.' : 'Nothing was saved.'}</p>
+          <p>
+            {run.saveUnknown
+              ? 'The page could not check whether anything was saved: reload the page to see the latest plan before trying again.'
+              : hasPlan
+                ? 'Nothing was saved: the previous plan is unchanged.'
+                : 'Nothing was saved.'}
+          </p>
           <p className="muted">
             {run.kind === 'solve'
               ? 'Change the event as the message says, then generate the plan again.'
