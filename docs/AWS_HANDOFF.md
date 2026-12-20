@@ -71,7 +71,7 @@ These are not AWS checks, but the deploy depends on them:
 - [ ] **L3.** `curl -s $API/events/demo`: 200, and the event equals `data/sample_event.json` (compare with `Event.from_dict`).
 - [ ] **L4.** `curl -s -X POST $API/events/demo/solve -H 'content-type: application/json' -d '{"attempts": 4, "seconds": 5, "seed": 1}'`: 202. Then poll `GET $API/executions/<id>` until it shows `SUCCEEDED`. `result.attempts` has 4 entries. Note how long it took (cold and warm) for the demo.
 - [ ] **L5.** `curl -s $API/events/demo/plans/latest`: version 1, with `metrics.hard_violations` 0. Record the actual score and its gap to 104, and each attempt's `stopped_by`.
-- [ ] **L6.** An RSVP: `POST $API/events/demo/rsvp` with `{"party": "Sharma family", "size": 5, "ages": [72, 45, 43, 12, 9], "wheelchair": 1}`, then poll. Expect `SUCCEEDED`, then plan version 2 with 405 guests, 0 hard violations, and a small `movedCount` (0 offline).
+- [ ] **L6.** An RSVP: `POST $API/events/demo/rsvp` with `{"party": "Sharma family", "size": 5, "ages": [72, 45, 43, 12, 9], "wheelchair": 1}`, then poll. Expect `SUCCEEDED`, then plan version 2 with 405 guests, 0 hard violations, and a small `movedCount` (3 offline: the family at two neighbouring tables, T07 and T16).
 - [ ] **L7.** `curl -s "$API/events/demo/diff"`: 200, from 1 to 2, five guests added.
 - [ ] **L8.** Error paths answer in the documented JSON shape:
   - `GET $API/events/nobody`: 404;

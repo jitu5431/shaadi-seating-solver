@@ -67,7 +67,7 @@ GET /health
   "service": "shaadi-seating-solver",
   "store": "memory",
   "workflow": "local",
-  "time": "2026-12-19T17:49:58Z"
+  "time": "2026-12-19T18:23:54Z"
 }
 ```
 
@@ -183,11 +183,11 @@ Content-Type: application/json
 <!-- example: solve response 202 -->
 ```json
 {
-  "executionId": "solve-229d20518a4547668384acbe50133e9d",
+  "executionId": "solve-342ce919f8e74968a672e0ec577b88b8",
   "eventId": "demo",
   "kind": "solve",
   "status": "RUNNING",
-  "startedAt": "2026-12-19T17:49:58Z",
+  "startedAt": "2026-12-19T18:23:54Z",
   "finishedAt": null,
   "input": {"attempts": 4, "seconds": 5, "seed": 1},
   "result": null,
@@ -203,18 +203,18 @@ The best attempt is the one with the lowest total penalty. Ties go to fewer spli
 
 <!-- example: solve-done request -->
 ```http
-GET /executions/solve-229d20518a4547668384acbe50133e9d
+GET /executions/solve-342ce919f8e74968a672e0ec577b88b8
 ```
 
 <!-- example: solve-done response 200 -->
 ```json
 {
-  "executionId": "solve-229d20518a4547668384acbe50133e9d",
+  "executionId": "solve-342ce919f8e74968a672e0ec577b88b8",
   "eventId": "demo",
   "kind": "solve",
   "status": "SUCCEEDED",
-  "startedAt": "2026-12-19T17:49:58Z",
-  "finishedAt": "2026-12-19T17:50:00Z",
+  "startedAt": "2026-12-19T18:23:54Z",
+  "finishedAt": "2026-12-19T18:23:55Z",
   "input": {"attempts": 4, "seconds": 5, "seed": 1},
   "result": {
     "version": 1,
@@ -235,7 +235,7 @@ GET /executions/solve-229d20518a4547668384acbe50133e9d
           "split_distance_m": 0.0,
           "iterations": 1250000,
           "stopped_by": "iterations",
-          "solve_seconds": 0.993
+          "solve_seconds": 0.941
         }
       },
       {
@@ -252,7 +252,7 @@ GET /executions/solve-229d20518a4547668384acbe50133e9d
           "split_distance_m": 0.0,
           "iterations": 1250000,
           "stopped_by": "iterations",
-          "solve_seconds": 0.991
+          "solve_seconds": 0.951
         }
       },
       {
@@ -269,7 +269,7 @@ GET /executions/solve-229d20518a4547668384acbe50133e9d
           "split_distance_m": 0.0,
           "iterations": 1250000,
           "stopped_by": "iterations",
-          "solve_seconds": 0.98
+          "solve_seconds": 0.944
         }
       },
       {
@@ -286,7 +286,7 @@ GET /executions/solve-229d20518a4547668384acbe50133e9d
           "split_distance_m": 0.0,
           "iterations": 1250000,
           "stopped_by": "iterations",
-          "solve_seconds": 1.016
+          "solve_seconds": 0.95
         }
       }
     ]
@@ -317,8 +317,8 @@ GET /events/demo/plans/latest
   "eventId": "demo",
   "version": 1,
   "kind": "solve",
-  "createdAt": "2026-12-19T17:50:00Z",
-  "executionId": "solve-229d20518a4547668384acbe50133e9d",
+  "createdAt": "2026-12-19T18:23:55Z",
+  "executionId": "solve-342ce919f8e74968a672e0ec577b88b8",
   "parentVersion": null,
   "stage": "solve",
   "attempt": 0,
@@ -362,7 +362,7 @@ GET /events/demo/plans/latest
     "iterations": 1250000,
     "accepted_moves": 60893,
     "stopped_by": "iterations",
-    "solve_seconds": 0.993
+    "solve_seconds": 0.941
   },
   "reasons": [],
   "assignments": {"G001": "T02", "G002": "T26", "G003": "T26"}
@@ -396,11 +396,11 @@ Content-Type: application/json
 <!-- example: rsvp response 202 -->
 ```json
 {
-  "executionId": "rsvp-b03f8eb63bc64e399b58e248b5e4897e",
+  "executionId": "rsvp-ff3933a133e24d63bf0a581d85e5c6b1",
   "eventId": "demo",
   "kind": "rsvp",
   "status": "RUNNING",
-  "startedAt": "2026-12-19T17:50:00Z",
+  "startedAt": "2026-12-19T18:23:55Z",
   "finishedAt": null,
   "input": {
     "party": "Sharma family",
@@ -416,22 +416,22 @@ Content-Type: application/json
 }
 ```
 
-The execution, once it has succeeded. The best attempt moves the fewest elders and wheelchair users, then the fewest guests, then has the lowest total penalty, then wins the same tie-breakers as a solve. `movedCount` counts previously seated guests whose table changed; new guests never count.
+The execution, once it has succeeded. The best attempt moves the fewest elders and wheelchair users, then keeps the late party at one table, else at two close tables (only while at most 6 seated guests move), then moves the fewest guests, then has the lowest total penalty, then wins the same tie-breakers as a solve. In each attempt's metrics, `new_party_tables` lists the late party's tables and `together_rank` is 0 for one table, 1 for two close tables and 2 otherwise. `movedCount` counts previously seated guests whose table changed; new guests never count.
 
 <!-- example: rsvp-done request -->
 ```http
-GET /executions/rsvp-b03f8eb63bc64e399b58e248b5e4897e
+GET /executions/rsvp-ff3933a133e24d63bf0a581d85e5c6b1
 ```
 
 <!-- example: rsvp-done response 200 -->
 ```json
 {
-  "executionId": "rsvp-b03f8eb63bc64e399b58e248b5e4897e",
+  "executionId": "rsvp-ff3933a133e24d63bf0a581d85e5c6b1",
   "eventId": "demo",
   "kind": "rsvp",
   "status": "SUCCEEDED",
-  "startedAt": "2026-12-19T17:50:00Z",
-  "finishedAt": "2026-12-19T17:50:00Z",
+  "startedAt": "2026-12-19T18:23:55Z",
+  "finishedAt": "2026-12-19T18:23:55Z",
   "input": {
     "party": "Sharma family",
     "size": 5,
@@ -444,56 +444,60 @@ GET /executions/rsvp-b03f8eb63bc64e399b58e248b5e4897e
   "result": {
     "version": 2,
     "parentVersion": 1,
-    "score": 268,
-    "movedCount": 0,
+    "score": 208,
+    "movedCount": 3,
     "protectedMoved": 0,
-    "stage": "direct insertion",
+    "stage": "keeping the party together (2 close tables)",
     "party": {
       "name": "Sharma family",
       "partyId": "P111",
       "guestIds": ["G401", "G402", "G403", "G404", "G405"]
     },
-    "bestAttempt": 1,
+    "bestAttempt": 0,
     "attempts": [
       {
         "attempt": 0,
         "seed": 1,
         "status": "repaired",
-        "score": 268,
+        "score": 208,
         "reasons": [],
         "metrics": {
           "hard_violations": 0,
           "families_split": 1,
           "elders_at_warm": 18,
           "wheelchair_elders_at_warm": 4,
-          "split_distance_m": 143.4,
-          "moved_count": 0,
+          "split_distance_m": 14.1,
+          "moved_count": 3,
           "protected_moved": 0,
-          "iterations": 750000,
+          "together_rank": 1,
+          "new_party_tables": ["T07", "T16"],
+          "iterations": 0,
           "stopped_by": "iterations",
-          "solve_seconds": 0.479
+          "solve_seconds": 0.013
         },
-        "stage": "direct insertion"
+        "stage": "keeping the party together (2 close tables)"
       },
       {
         "attempt": 1,
         "seed": 2,
         "status": "repaired",
-        "score": 268,
+        "score": 208,
         "reasons": [],
         "metrics": {
           "hard_violations": 0,
           "families_split": 1,
           "elders_at_warm": 18,
           "wheelchair_elders_at_warm": 4,
-          "split_distance_m": 132.3,
-          "moved_count": 0,
+          "split_distance_m": 14.1,
+          "moved_count": 3,
           "protected_moved": 0,
-          "iterations": 750000,
+          "together_rank": 1,
+          "new_party_tables": ["T07", "T16"],
+          "iterations": 0,
           "stopped_by": "iterations",
-          "solve_seconds": 0.479
+          "solve_seconds": 0.013
         },
-        "stage": "direct insertion"
+        "stage": "keeping the party together (2 close tables)"
       }
     ]
   },
@@ -501,7 +505,7 @@ GET /executions/rsvp-b03f8eb63bc64e399b58e248b5e4897e
 }
 ```
 
-The plan it saved is now the latest. Compared with a solve's plan, `parentVersion` names the plan it built on, `party` names the late party, `stage` says which repair stage seated them, and `diff` lists the new guests' tables and every moved guest. Here nobody moved. Direct insertion seated the wheelchair user (an elder) at accessible table T07 and the others in free seats at T36 and T44. Moving nobody comes first, so the family is split across three tables.
+The plan it saved is now the latest. Compared with a solve's plan, `parentVersion` names the plan it built on, `party` names the late party, `stage` says which repair stage seated them, and `diff` lists the new guests' tables and every moved guest. Here the family could not sit at one table. The wheelchair user (an elder) needs an accessible table, and elders' and wheelchair users' families fill the accessible tables; they never move. So the family sits at two neighbouring tables: the elder and one relative at accessible table T07, the other three at T16. To make room, 3 guests moved, each with their whole party: one single guest from T07 and a party of two from T16. No family was split and no elder or wheelchair user moved.
 
 <!-- example: latest-rsvp request -->
 ```http
@@ -514,11 +518,11 @@ GET /events/demo/plans/latest
   "eventId": "demo",
   "version": 2,
   "kind": "rsvp",
-  "createdAt": "2026-12-19T17:50:00Z",
-  "executionId": "rsvp-b03f8eb63bc64e399b58e248b5e4897e",
+  "createdAt": "2026-12-19T18:23:55Z",
+  "executionId": "rsvp-ff3933a133e24d63bf0a581d85e5c6b1",
   "parentVersion": 1,
-  "stage": "direct insertion",
-  "attempt": 1,
+  "stage": "keeping the party together (2 close tables)",
+  "attempt": 0,
   "party": {
     "name": "Sharma family",
     "partyId": "P111",
@@ -527,16 +531,20 @@ GET /events/demo/plans/latest
   "diff": {
     "added": [
       {"guest": "G401", "table": "T07"},
-      {"guest": "G402", "table": "T36"},
-      {"guest": "G403", "table": "T36"},
-      {"guest": "G404", "table": "T44"},
-      {"guest": "G405", "table": "T44"}
+      {"guest": "G402", "table": "T07"},
+      {"guest": "G403", "table": "T16"},
+      {"guest": "G404", "table": "T16"},
+      {"guest": "G405", "table": "T16"}
     ],
-    "moved": [],
-    "moved_count": 0
+    "moved": [
+      {"guest": "G199", "from_table": "T07", "to_table": "T17"},
+      {"guest": "G200", "from_table": "T16", "to_table": "T35"},
+      {"guest": "G201", "from_table": "T16", "to_table": "T35"}
+    ],
+    "moved_count": 3
   },
   "status": "solved",
-  "score": 268,
+  "score": 208,
   "metrics": {
     "hard_violations": 0,
     "guests_seated": 405,
@@ -559,24 +567,26 @@ GET /events/demo/plans/latest
     "parties_kept_together": 110,
     "parties_kept_together_pct": 99.1,
     "families_split": 1,
-    "split_distance_m": 132.3,
+    "split_distance_m": 14.1,
     "tables_used": 46,
     "occupancy": {"10": 9, "9": 30, "8": 7},
     "elder_warmth_penalty": 120,
-    "party_split_penalty": 120,
+    "party_split_penalty": 60,
     "seat_imbalance_penalty": 28,
-    "score": 268,
+    "score": 208,
     "previous_score": 104,
-    "moved_count": 0,
+    "moved_count": 3,
     "protected_moved": 0,
-    "repair_stage": "direct insertion",
-    "seed": 2,
+    "new_party_tables": ["T07", "T16"],
+    "together_rank": 1,
+    "repair_stage": "keeping the party together (2 close tables)",
+    "seed": 1,
     "time_budget_s": 3.0,
-    "planned_iterations": 750000,
-    "iterations": 750000,
-    "accepted_moves": 72077,
+    "planned_iterations": 0,
+    "iterations": 0,
+    "accepted_moves": 0,
     "stopped_by": "iterations",
-    "solve_seconds": 0.479
+    "solve_seconds": 0.013
   },
   "reasons": [],
   "assignments": {"G001": "T02", "G002": "T26", "G003": "T26"}
@@ -601,14 +611,18 @@ GET /events/demo/diff?from=1&to=2
   "diff": {
     "added": [
       {"guest": "G401", "table": "T07"},
-      {"guest": "G402", "table": "T36"},
-      {"guest": "G403", "table": "T36"},
-      {"guest": "G404", "table": "T44"},
-      {"guest": "G405", "table": "T44"}
+      {"guest": "G402", "table": "T07"},
+      {"guest": "G403", "table": "T16"},
+      {"guest": "G404", "table": "T16"},
+      {"guest": "G405", "table": "T16"}
     ],
-    "moved": [],
+    "moved": [
+      {"guest": "G199", "from_table": "T07", "to_table": "T17"},
+      {"guest": "G200", "from_table": "T16", "to_table": "T35"},
+      {"guest": "G201", "from_table": "T16", "to_table": "T35"}
+    ],
     "removed": [],
-    "moved_count": 0
+    "moved_count": 3
   }
 }
 ```
@@ -682,11 +696,11 @@ Content-Type: application/json
 <!-- example: fail-start response 202 -->
 ```json
 {
-  "executionId": "solve-e78c506e9bf54336bb30f9091eb9803f",
+  "executionId": "solve-f77d387c3154420cacffdf48924a5c75",
   "eventId": "small-hall",
   "kind": "solve",
   "status": "RUNNING",
-  "startedAt": "2026-12-19T17:50:00Z",
+  "startedAt": "2026-12-19T18:23:55Z",
   "finishedAt": null,
   "input": {"attempts": 2, "seconds": 1, "seed": 1},
   "result": null,
@@ -696,18 +710,18 @@ Content-Type: application/json
 
 <!-- example: fail-done request -->
 ```http
-GET /executions/solve-e78c506e9bf54336bb30f9091eb9803f
+GET /executions/solve-f77d387c3154420cacffdf48924a5c75
 ```
 
 <!-- example: fail-done response 200 -->
 ```json
 {
-  "executionId": "solve-e78c506e9bf54336bb30f9091eb9803f",
+  "executionId": "solve-f77d387c3154420cacffdf48924a5c75",
   "eventId": "small-hall",
   "kind": "solve",
   "status": "FAILED",
-  "startedAt": "2026-12-19T17:50:00Z",
-  "finishedAt": "2026-12-19T17:50:00Z",
+  "startedAt": "2026-12-19T18:23:55Z",
+  "finishedAt": "2026-12-19T18:23:55Z",
   "input": {"attempts": 2, "seconds": 1, "seed": 1},
   "result": null,
   "error": "The event cannot be seated without breaking a hard rule: Not enough seats: 410 seat-equivalents are needed for 400 guests, 10 wheelchair users counting as 2, but the tables hold only 100 seats (10 tables). Add at least 310 seats."
