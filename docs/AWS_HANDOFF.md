@@ -63,7 +63,7 @@ Again with dummy credentials, and nothing called AWS.
 
 | What | Command | Result |
 |---|---|---|
-| Every check | `scripts/test_all.sh` | All 5 steps passed: 174 backend unit tests (coverage 97.19% of the domain modules), 337 integration tests (97.74% of the whole backend), no infrastructure findings, 148 frontend tests and the build, 9 end-to-end tests. |
+| Every check | `scripts/test_all.sh` | All 5 steps passed: 174 backend unit tests (coverage 97.19% of the domain modules), 337 integration tests (97.74% of the whole backend), no infrastructure findings, 148 frontend tests and the build, 10 end-to-end tests. |
 | The three HTTP tests, through sam local | `cd backend && SHAADI_API_URL=http://127.0.0.1:3000 .venv/bin/python -m pytest tests/test_e2e_http.py -v` | 3 passed in 2.4 s. |
 | Three recorded demo runs: sam local, DynamoDB Local and the real UI | `scripts/demo_run.sh run-1` (then `run-2`, `run-3`) | 3 of 3 passed every step, and DynamoDB Local matched each run (21 checks). Details in `docs/DEMO_RESULTS.md`. |
 | Demo reset, DynamoDB Local only | `backend/.venv/bin/python scripts/reset_demo.py --endpoint-url http://127.0.0.1:8000` | Restores the sample event, removes its plans and runs, keeps other events. Refuses AWS endpoints. |

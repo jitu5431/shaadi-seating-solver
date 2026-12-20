@@ -127,7 +127,7 @@ One command runs every check, as CI does on every push:
 scripts/test_all.sh
 ```
 
-Latest run: 174 backend unit tests (coverage 97.19% of the solver, repair, scoring and validation), 337 integration tests (97.74% of the whole backend; both gates require 85%), template and state machine validation with no findings, 148 frontend tests and the production build, and 9 end-to-end tests in Chromium. The three HTTP tests, which need a running API, passed against sam local. Details and the regression tests: [docs/testing.md](docs/testing.md).
+Latest run: 174 backend unit tests (coverage 97.19% of the solver, repair, scoring and validation), 337 integration tests (97.74% of the whole backend; both gates require 85%), template and state machine validation with no findings, 148 frontend tests and the production build, and 10 end-to-end tests in Chromium. The three HTTP tests, which need a running API, passed against sam local. Details and the regression tests: [docs/testing.md](docs/testing.md).
 
 ## Known limitations
 
