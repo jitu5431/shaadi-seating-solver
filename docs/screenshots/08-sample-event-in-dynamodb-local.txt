@@ -1,0 +1,111 @@
+$ scripts/local_aws_up.sh
+ Network shaadi-local Creating 
+ Network shaadi-local Created 
+ Container shaadi-dynamodb-local Creating 
+ Container shaadi-dynamodb-local Created 
+ Container shaadi-dynamodb-local Starting 
+ Container shaadi-dynamodb-local Started 
+Created in DynamoDB Local: shaadi-guests, shaadi-tables, shaadi-rules, shaadi-plans, shaadi-attempts
+
+$ scripts/sam_local_api.sh   # in another terminal
+Mounting GetLatestPlanFunction at http://127.0.0.1:3000/events/{eventId}/plans/latest [GET, OPTIONS]
+Mounting HealthFunction at http://127.0.0.1:3000/health [GET, OPTIONS]
+Mounting GetDiffFunction at http://127.0.0.1:3000/events/{eventId}/diff [GET, OPTIONS]
+Mounting GetEventFunction at http://127.0.0.1:3000/events/{eventId} [GET, OPTIONS]
+Mounting StartRsvpFunction at http://127.0.0.1:3000/events/{eventId}/rsvp [POST, OPTIONS]
+Mounting SeedEventFunction at http://127.0.0.1:3000/events/{eventId}/seed [POST, OPTIONS]
+Mounting GetExecutionFunction at http://127.0.0.1:3000/executions/{executionId} [GET, OPTIONS]
+Mounting StartSolveFunction at http://127.0.0.1:3000/events/{eventId}/solve [POST, OPTIONS]
+ * Running on http://127.0.0.1:3000
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+
+== sam local start-api serves the API on http://127.0.0.1:3000
+
+$ curl -s http://127.0.0.1:3000/health; echo
+{"status": "ok", "service": "shaadi-seating-solver", "store": "dynamodb", "workflow": "local", "time": "2026-12-19T19:29:54Z"}
+
+$ curl -s -X POST http://127.0.0.1:3000/events/demo/seed; echo
+{"eventId": "demo", "seeded": true, "counts": {"guests": 400, "parties": 110, "tables": 46, "rules": 1, "seatsNeeded": 410, "seats": 460}, "replacedItems": 0}
+
+$ curl -s http://127.0.0.1:3000/events/demo | python3 -c 'import json,sys; e=json.load(sys.stdin); print(json.dumps({"eventId": e.get("eventId"), "guests": len(e["guests"]), "tables": len(e["tables"]), "rules": len(e["rules"]), "wheelchair users": sum(g.get("usesWheelchair", g.get("uses_wheelchair", False)) for g in e["guests"]), "first guest": e["guests"][0], "first table": e["tables"][0]}, indent=2))'
+{
+  "eventId": "demo",
+  "guests": 400,
+  "tables": 46,
+  "rules": 1,
+  "wheelchair users": 10,
+  "first guest": {
+    "id": "G001",
+    "name": "Lata Das",
+    "party_id": "P001",
+    "age": 85,
+    "is_elder": true,
+    "uses_wheelchair": true
+  },
+  "first table": {
+    "id": "T01",
+    "capacity": 10,
+    "zone": "warm",
+    "accessible": true,
+    "x": 10.0,
+    "y": 12.0
+  }
+}
+
+== the sample event in DynamoDB Local (aws CLI, --endpoint-url http://localhost:8000)
+
+$ aws dynamodb list-tables --endpoint-url http://localhost:8000 --output text
+TABLENAMES	shaadi-attempts
+TABLENAMES	shaadi-guests
+TABLENAMES	shaadi-plans
+TABLENAMES	shaadi-rules
+TABLENAMES	shaadi-tables
+
+$ aws dynamodb query --endpoint-url http://localhost:8000 --table-name shaadi-guests --key-condition-expression 'eventId = :e' --expression-attribute-values '{":e":{"S":"demo"}}' --select COUNT --query Count
+400
+
+$ aws dynamodb query --endpoint-url http://localhost:8000 --table-name shaadi-tables --key-condition-expression 'eventId = :e' --expression-attribute-values '{":e":{"S":"demo"}}' --select COUNT --query Count
+46
+
+$ aws dynamodb query --endpoint-url http://localhost:8000 --table-name shaadi-rules --key-condition-expression 'eventId = :e' --expression-attribute-values '{":e":{"S":"demo"}}' --select COUNT --query Count
+1
+
+$ aws dynamodb get-item --endpoint-url http://localhost:8000 --table-name shaadi-guests --key '{"eventId":{"S":"demo"},"guestId":{"S":"G001"}}' --output json
+{
+    "Item": {
+        "eventId": {
+            "S": "demo"
+        },
+        "name": {
+            "S": "Lata Das"
+        },
+        "isElder": {
+            "BOOL": true
+        },
+        "position": {
+            "N": "0"
+        },
+        "partyId": {
+            "S": "P001"
+        },
+        "guestId": {
+            "S": "G001"
+        },
+        "age": {
+            "N": "85"
+        },
+        "usesWheelchair": {
+            "BOOL": true
+        }
+    }
+}
+
+$ backend/.venv/bin/python -c "import os; os.environ.update(AWS_ENDPOINT_URL='http://localhost:8000'); from shaadi.dynamo_store import dynamo_store, dynamodb_resource; from shaadi.models import load_event; stored = dynamo_store(dynamodb_resource()).load_event('demo'); print('event demo in DynamoDB Local equals data/sample_event.json:', stored == load_event('data/sample_event.json'))"
+event demo in DynamoDB Local equals data/sample_event.json: True
