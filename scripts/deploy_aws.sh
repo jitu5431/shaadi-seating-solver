@@ -10,7 +10,10 @@
 # Never commit the .csv, and never share it: anyone holding it controls your AWS account.
 #
 # Settings (environment variables): PROFILE (default shaadi), REGION (default ap-south-1),
-# STACK (default shaadi-seating-solver), APP_NAME (default shaadi-seating-solver).
+# STACK (default shaadi-seating-solver), APP_NAME (default shaadi-seating-solver), and MAIL_FROM:
+# the address seat confirmations are emailed from, verified in Amazon SES in the same region.
+# Leave it out to send no emails. Give it on every deploy: without it, emails are turned off again.
+# On Windows, run this in Git Bash.
 # Run it again after changing the code: it updates the stack and redeploys the page.
 set -euo pipefail
 
@@ -21,13 +24,21 @@ APP_NAME=${APP_NAME:-shaadi-seating-solver}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export AWS_PROFILE=$PROFILE AWS_REGION=$REGION SAM_CLI_TELEMETRY=0
 
+# The project's own Python 3.12 environment, if there is one: sam build needs 3.12 on the PATH.
+export PATH="$ROOT/backend/.venv/bin:$ROOT/backend/.venv/Scripts:$PATH"
+PY=$(command -v python3.12 || command -v python || true)
+# Git Bash does not find sam.cmd by the name sam.
+command -v sam >/dev/null || ! command -v sam.cmd >/dev/null || sam() { sam.cmd "$@"; }
+
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # ---- 0. Tools ----
-for tool in aws sam node npm python3.12 zip curl; do
+for tool in aws sam node npm curl; do
   command -v "$tool" >/dev/null || die "$tool is not installed (see README: Deploy your own copy)"
 done
+[ -n "$PY" ] && "$PY" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' \
+  || die "Python 3.12 is not installed (see README: Deploy your own copy)"
 node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a==22&&b>=12)?0:1)' \
   || die "Node.js 22.12 or later is needed (found $(node --version))"
 
@@ -76,7 +87,7 @@ cd "$ROOT/backend"
 sam build
 sam deploy --stack-name "$STACK" --region "$REGION" --resolve-s3 --capabilities CAPABILITY_IAM \
   --no-confirm-changeset --no-disable-rollback --no-fail-on-empty-changeset \
-  --parameter-overrides "AllowedOrigin=$ORIGIN"
+  --parameter-overrides "AllowedOrigin=$ORIGIN" "MailFrom=${MAIL_FROM:-}"
 API=$(aws cloudformation describe-stacks --stack-name "$STACK" \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
 echo "API: $API"
@@ -88,12 +99,12 @@ cd "$ROOT/frontend"
 npm ci --no-audit --no-fund
 VITE_API_URL=$API node scripts/check-api-url.mjs
 VITE_API_URL=$API npm run build
-ZIP=$(mktemp -d)/site.zip
-(cd dist && zip -qr "$ZIP" .)
+"$PY" -c 'import shutil; shutil.make_archive("site", "zip", "dist")'
 DEPLOY=$(aws amplify create-deployment --app-id "$APP_ID" --branch-name main --output json)
-JOB=$(printf '%s' "$DEPLOY" | python3.12 -c 'import json,sys; print(json.load(sys.stdin)["jobId"])')
-UPLOAD=$(printf '%s' "$DEPLOY" | python3.12 -c 'import json,sys; print(json.load(sys.stdin)["zipUploadUrl"])')
-curl -fsS -T "$ZIP" "$UPLOAD" >/dev/null
+JOB=$(printf '%s' "$DEPLOY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["jobId"])' | tr -d '\r')
+UPLOAD=$(printf '%s' "$DEPLOY" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["zipUploadUrl"])' | tr -d '\r')
+curl -fsS -T site.zip "$UPLOAD" >/dev/null
+rm -f site.zip
 aws amplify start-deployment --app-id "$APP_ID" --branch-name main --job-id "$JOB" >/dev/null
 for _ in $(seq 1 60); do
   STATUS=$(aws amplify get-job --app-id "$APP_ID" --branch-name main --job-id "$JOB" --query job.summary.status --output text)
