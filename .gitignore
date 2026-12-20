@@ -26,6 +26,8 @@ pnpm-debug.log*
 frontend/dist/
 
 # --- Environment and secrets (no credential belongs in this repo) ---
+# IAM access key files ("Download .csv file"). The app reads no CSV, so ignore them all.
+*.csv
 .env
 .env.*
 !.env.example
