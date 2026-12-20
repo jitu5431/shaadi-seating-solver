@@ -2,25 +2,146 @@
 
 The handlers and workflows depend only on these interfaces. The adapters that
 implement them live in their own modules, so the same code runs against
-DynamoDB on AWS and against local stand-ins in tests.
+AWS and against local stand-ins:
 
-    Store    DynamoStore (dynamo_store.py)
+    Store           InMemoryStore (memory_store.py), DynamoStore (dynamo_store.py)
+    WorkflowRunner  LocalWorkflowRunner (local_runner.py), StepFunctionsRunner (sfn_runner.py)
+
+Records are plain JSON-ready dicts. Fields the API adds are camelCase; the
+solver's own structures inside them (``metrics``, ``diff``) keep their
+snake_case keys.
+
+Plan record, one per version of an event's seating (versions count 1, 2, ...)::
+
+    eventId, version, kind ("solve" or "rsvp"), createdAt, executionId,
+    parentVersion (the plan an RSVP started from; None for a solve), stage,
+    party (the late party for an RSVP; None for a solve), diff (None for a solve),
+    status, score, metrics, reasons, assignments
+
+Execution record, one per workflow run::
+
+    executionId, eventId, kind, status ("RUNNING", "SUCCEEDED" or "FAILED"),
+    startedAt, finishedAt, input, result (when SUCCEEDED), error (a readable
+    sentence, when FAILED)
+
+Attempt record, one per solver attempt of an execution: attempt, seed, status,
+score, metrics, reasons, assignments (and, for an RSVP, stage and diff).
 """
 
 from __future__ import annotations
 
+import re
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from .models import Event
+from .models import Event, Guest
 
 Item = dict[str, Any]
 
+KINDS = ("solve", "rsvp")
+STATUSES = ("RUNNING", "SUCCEEDED", "FAILED")
+EXECUTION_ID = re.compile(r"(solve|rsvp)-[0-9a-f]{32}")
+
+
+class ConflictError(Exception):
+    """A conditional write lost: the plan version (or a new guest id) already exists,
+    or the plan it builds on is gone. Nothing was written."""
+
 
 class Store(Protocol):
-    """Storage for events (guests, tables and rules) and their plans."""
+    """Storage for events (guests, tables and rules), their plans, and workflow runs."""
 
-    def replace_event(self, event_id: str, event: Event) -> int: ...
+    def replace_event(self, event_id: str, event: Event) -> int:
+        """Store the event, replacing everything the event id had: its guests, tables,
+        rules and plans. Returns how many old items were deleted."""
+        ...
 
-    def load_event(self, event_id: str) -> Event | None: ...
+    def load_event(self, event_id: str) -> Event | None:
+        """The stored event, guests and tables in their original order; None if there is none."""
+        ...
 
-    def latest_plan(self, event_id: str) -> Item | None: ...
+    def save_plan(
+        self,
+        event_id: str,
+        record: Item,
+        *,
+        version: int | None = None,
+        new_guests: Sequence[Guest] = (),
+        first_position: int = 0,
+    ) -> int:
+        """Save a new plan version, and return its number.
+
+        ``version=None`` takes the next version after the latest. A given version must
+        not exist yet. If ``record["parentVersion"]`` is set, that plan must still exist.
+        ``new_guests`` (a late party) are added to the event in the same atomic write,
+        at positions from ``first_position``; their ids must be new. If any condition
+        fails, nothing is written and ConflictError is raised.
+        """
+        ...
+
+    def latest_plan(self, event_id: str) -> Item | None:
+        """The plan with the highest version, or None."""
+        ...
+
+    def get_plan(self, event_id: str, version: int) -> Item | None: ...
+
+    def put_attempt(self, execution_id: str, attempt: int, record: Item) -> None: ...
+
+    def list_attempts(self, execution_id: str) -> list[Item]:
+        """The execution's attempts, in attempt order."""
+        ...
+
+    def put_execution(self, record: Item) -> None:
+        """Create or replace the execution record ``record["executionId"]``."""
+        ...
+
+    def get_execution(self, execution_id: str) -> Item | None: ...
+
+
+class WorkflowRunner(Protocol):
+    """Runs the solve and late-RSVP workflows. ``start_*`` return the new execution
+    record (status RUNNING); ``describe`` returns its current state."""
+
+    name: str
+
+    def start_solve(self, event_id: str, options: Item) -> Item: ...
+
+    def start_rsvp(self, event_id: str, request: Item) -> Item: ...
+
+    def describe(self, execution_id: str) -> Item | None: ...
+
+
+def now_iso() -> str:
+    """The current UTC time, e.g. 2026-12-19T17:02:11Z."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def iso(moment: datetime) -> str:
+    """A datetime as an ISO 8601 UTC string like now_iso's."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_execution_id(kind: str) -> str:
+    """A fresh execution id, e.g. solve-3f2a... (32 hex digits). Also a valid Step Functions execution name."""
+    if kind not in KINDS:
+        raise ValueError(f"Unknown workflow kind {kind!r}.")
+    return f"{kind}-{uuid.uuid4().hex}"
+
+
+def new_execution(kind: str, event_id: str, params: Item, execution_id: str | None = None) -> Item:
+    """The record of an execution that has just started."""
+    return {
+        "executionId": execution_id or new_execution_id(kind),
+        "eventId": event_id,
+        "kind": kind,
+        "status": "RUNNING",
+        "startedAt": now_iso(),
+        "finishedAt": None,
+        "input": dict(params),
+        "result": None,
+        "error": None,
+    }

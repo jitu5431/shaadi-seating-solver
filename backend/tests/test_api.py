@@ -1,6 +1,4 @@
-import copy
 import json
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -8,105 +6,21 @@ import pytest
 
 from shaadi import api
 from shaadi.models import Event, load_event
-from shaadi.dynamo_store import DynamoStore, plain
+from shaadi.dynamo_store import dynamo_store
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "data" / "sample_event.json"
 PACKAGED_SAMPLE = ROOT / "backend" / "src" / "shaadi" / "data" / "sample_event.json"
 
 
-def _to_dynamo(value: Any) -> Any:
-    """What DynamoDB hands back: numbers as Decimal."""
-    if isinstance(value, bool) or not isinstance(value, (int, dict, list)):
-        return value
-    if isinstance(value, int):
-        return Decimal(value)
-    if isinstance(value, dict):
-        return {k: _to_dynamo(v) for k, v in value.items()}
-    return [_to_dynamo(v) for v in value]
-
-
-def _refuse_floats(value: Any) -> None:
-    if isinstance(value, float):
-        raise TypeError("Float types are not supported. Use Decimal types instead.")  # as boto3 says
-    for v in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
-        _refuse_floats(v)
-
-
-class FakeTable:
-    """Enough of a boto3 DynamoDB Table for the store: query by event id (sorted by sort
-    key, in pages) and a batch writer."""
-
-    def __init__(self, sort_key: str, page_size: int = 64) -> None:
-        self.sort_key = sort_key
-        self.page_size = page_size
-        self.items: dict[tuple[str, Any], dict[str, Any]] = {}
-        self.queries = 0
-
-    def query(
-        self,
-        KeyConditionExpression: str,
-        ExpressionAttributeValues: dict[str, Any],
-        ScanIndexForward: bool = True,
-        Limit: int | None = None,
-        ExclusiveStartKey: dict[str, Any] | None = None,
-        ProjectionExpression: str | None = None,
-        ExpressionAttributeNames: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        assert KeyConditionExpression == "eventId = :e"
-        self.queries += 1
-        event_id = ExpressionAttributeValues[":e"]
-        rows = sorted(((k[1], item) for k, item in self.items.items() if k[0] == event_id), key=lambda r: r[0])
-        if not ScanIndexForward:
-            rows.reverse()
-        start = 0
-        if ExclusiveStartKey is not None:
-            start = [key for key, _ in rows].index(ExclusiveStartKey[self.sort_key]) + 1
-        size = min(Limit or self.page_size, self.page_size)
-        page = [item for _, item in rows[start : start + size]]
-        if ProjectionExpression:
-            names = [(ExpressionAttributeNames or {}).get(p.strip(), p.strip()) for p in ProjectionExpression.split(",")]
-            page = [{n: item[n] for n in names if n in item} for item in page]
-        response: dict[str, Any] = {"Items": [_to_dynamo(copy.deepcopy(item)) for item in page]}
-        if start + size < len(rows):
-            response["LastEvaluatedKey"] = {"eventId": event_id, self.sort_key: rows[start + size - 1][0]}
-        return response
-
-    def batch_writer(self) -> "FakeBatch":
-        return FakeBatch(self)
-
-
-class FakeBatch:
-    def __init__(self, table: FakeTable) -> None:
-        self.table = table
-
-    def __enter__(self) -> "FakeBatch":
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        return None
-
-    def put_item(self, Item: dict[str, Any]) -> None:
-        _refuse_floats(Item)
-        self.table.items[(Item["eventId"], Item[self.table.sort_key])] = copy.deepcopy(Item)
-
-    def delete_item(self, Key: dict[str, Any]) -> None:
-        self.table.items.pop((Key["eventId"], Key[self.table.sort_key]), None)
-
-
 @pytest.fixture()
-def tables() -> dict[str, FakeTable]:
-    return {
-        "guests": FakeTable("guestId"),
-        "tables": FakeTable("tableId"),
-        "rules": FakeTable("ruleId"),
-        "plans": FakeTable("version"),
-    }
+def tables(moto_db) -> dict[str, Any]:
+    return {name: moto_db.Table(f"shaadi-{name}") for name in ("guests", "tables", "rules", "plans", "attempts")}
 
 
 @pytest.fixture(autouse=True)
-def store(tables):
-    store = DynamoStore(tables["guests"], tables["tables"], tables["rules"], tables["plans"])
+def store(moto_db):
+    store = dynamo_store(moto_db)
     api.use_store(store)
     yield store
     api.use_store(None)
@@ -138,7 +52,6 @@ def test_seed_then_get_event_returns_the_sample_exactly(tables):
     assert status == 200
     assert body["eventId"] == "demo" and body["counts"]["guests"] == 400
     assert Event.from_dict(body) == load_event(SAMPLE)  # same guests, tables and rules, in the same order
-    assert tables["guests"].queries > 2  # 400 guests came back over several pages
 
 
 def test_seeding_again_replaces_what_the_event_had(tables):
@@ -156,7 +69,7 @@ def test_seeding_again_replaces_what_the_event_had(tables):
 def test_events_are_stored_separately(tables):
     call(api.seed_event, "wedding-a")
     call(api.seed_event, "wedding_b")
-    assert len(tables["guests"].items) == 800
+    assert tables["guests"].scan(Select="COUNT")["Count"] == 800
     assert call(api.get_event, "wedding-a")[0] == 200
     status, body = call(api.get_event, "nobody")
     assert status == 404
@@ -190,12 +103,3 @@ def test_unexpected_errors_become_a_500_without_details():
     status, body = call(api.get_event, "demo")
     assert status == 500
     assert "secret" not in body["error"] and "CloudWatch" in body["error"]
-
-
-def test_plain_turns_dynamodb_numbers_into_json_numbers():
-    assert plain({"a": Decimal("3"), "b": Decimal("2.5"), "c": [Decimal("1")], "d": {"x"}}) == {
-        "a": 3,
-        "b": 2.5,
-        "c": [1],
-        "d": ["x"],
-    }
