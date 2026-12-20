@@ -25,10 +25,19 @@ pnpm-debug.log*
 .vite/
 frontend/dist/
 
-# --- Environment and secrets ---
+# --- Environment and secrets (no credential belongs in this repo) ---
 .env
 .env.*
 !.env.example
+.aws/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- Local databases (DynamoDB Local writes one when it does not run in memory) ---
+*.db
+*.sqlite3
 
 # --- AWS SAM ---
 .aws-sam/
