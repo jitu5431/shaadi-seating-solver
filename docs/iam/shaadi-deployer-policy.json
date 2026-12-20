@@ -122,6 +122,29 @@
         "arn:aws:apigateway:ap-south-1::/apis", "arn:aws:apigateway:ap-south-1::/apis/*",
         "arn:aws:apigateway:ap-south-1::/tags/*"
       ]
+    },
+    {
+      "Sid": "FunctionLogGroupForThisStackOnly",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy",
+        "logs:DeleteRetentionPolicy", "logs:TagResource", "logs:UntagResource",
+        "logs:ListTagsForResource", "logs:GetDataProtectionPolicy",
+        "logs:DeleteDataProtectionPolicy"
+      ],
+      "Resource": "arn:aws:logs:ap-south-1:ACCOUNT_ID:log-group:/shaadi-seating-solver/*"
+    },
+    {
+      "Sid": "ListLogGroupsAndTheirPolicies",
+      "Effect": "Allow",
+      "Action": ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:DescribeIndexPolicies"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SeedEventsWithSignedRequests",
+      "Effect": "Allow",
+      "Action": "execute-api:Invoke",
+      "Resource": "arn:aws:execute-api:ap-south-1:ACCOUNT_ID:*/*/POST/events/*/seed"
     }
   ]
 }
