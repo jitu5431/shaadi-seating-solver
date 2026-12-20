@@ -333,6 +333,24 @@ def test_the_formatter_writes_one_json_object_per_line():
     assert data["route"] == "GET /health" and data["timestamp"].endswith("Z")
 
 
+def test_configure_writes_json_and_quietens_the_aws_sdk():
+    root = logging.getLogger()
+    saved = (root.level, list(root.handlers), [h.formatter for h in root.handlers])
+    quiet = {name: logging.getLogger(name).level for name in logs.QUIET_LOGGERS}
+    try:
+        logs.configure()
+        assert root.level == logging.INFO
+        assert all(isinstance(h.formatter, logs.JsonFormatter) for h in root.handlers)
+        assert all(logging.getLogger(name).level == logging.WARNING for name in logs.QUIET_LOGGERS)
+    finally:
+        root.setLevel(saved[0])
+        root.handlers[:] = saved[1]
+        for handler, formatter in zip(saved[1], saved[2]):
+            handler.setFormatter(formatter)
+        for name, level in quiet.items():
+            logging.getLogger(name).setLevel(level)
+
+
 # ---- the public demo: sessions, read-only shared events, IAM-only seeding ----
 
 

@@ -112,6 +112,9 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(data, ensure_ascii=False, default=str)
 
 
+QUIET_LOGGERS = ("boto3", "botocore", "urllib3")
+
+
 def configure(level: int = logging.INFO) -> None:
     """Write the root logger's records as JSON lines, at ``level`` and above. In Lambda this
     replaces the runtime's text format on its handlers; elsewhere it adds a handler on stderr.
@@ -123,6 +126,9 @@ def configure(level: int = logging.INFO) -> None:
         if not isinstance(handler.formatter, JsonFormatter):
             handler.setFormatter(JsonFormatter())
     root.setLevel(level)
+    # The AWS SDK's own INFO lines (where it found credentials, each retry) are noise here.
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
 
 def configure_for_lambda() -> None:
