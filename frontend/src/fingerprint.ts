@@ -1,8 +1,9 @@
 // Recognising known data: the original sample event (for its quality benchmark) and the
 // sample hall (for its landmarks), by a SHA-256 hash of their canonical JSON.
 
-/** JSON with sorted keys and no spaces, non-ASCII escaped: the same text as Python's
- * json.dumps(value, sort_keys=True, separators=(",", ":")) for strings, whole numbers,
+/** JSON with sorted keys and no spaces, and every character from DEL (U+007F) up escaped:
+ * the same text as Python's json.dumps(value, sort_keys=True, separators=(",", ":")), whose
+ * ensure_ascii escapes all but the printable ASCII characters, for strings, whole numbers,
  * booleans, lists and objects (the backend hashes the sample this way). */
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -11,7 +12,7 @@ export function canonicalJson(value: unknown): string {
     return `{${entries.map(([k, v]) => `${canonicalJson(k)}:${canonicalJson(v)}`).join(',')}}`;
   }
   if (typeof value === 'string') {
-    return JSON.stringify(value).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   }
   return JSON.stringify(value);
 }

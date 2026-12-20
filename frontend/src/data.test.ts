@@ -42,6 +42,12 @@ describe('fingerprints', () => {
     expect(canonicalJson({ b: [1, true, null], a: 'é' })).toBe('{"a":"\\u00e9","b":[1,true,null]}');
   });
 
+  it('escapes DEL and every character above it, as Python does', () => {
+    // A regression: DEL (U+007F) stayed raw, but Python's ensure_ascii escapes it. Expected value from
+    // python3 -c 'import json; print(json.dumps({"a": "\x7f\x80é😀"}, sort_keys=True, separators=(",", ":")))'
+    expect(canonicalJson({ a: '\u007f\u0080é😀', b: '~ tab\t' })).toBe('{"a":"\\u007f\\u0080\\u00e9\\ud83d\\ude00","b":"~ tab\\t"}');
+  });
+
   it('recognises the original sample, and the backend pins the same fingerprint', () => {
     expect(sha256Hex(canonicalJson({ guests: sample.guests, rules: sample.rules }))).toBe(SAMPLE_BENCHMARK.guestsAndRulesSha256);
     expect(backendSampleTest).toContain(SAMPLE_BENCHMARK.guestsAndRulesSha256);
