@@ -54,7 +54,7 @@ describe('ComparisonPanel', () => {
     expect((bar.querySelector('.stay-bar-stayed') as HTMLElement).style.flexBasis).toBe('99.25%');
     expect((bar.querySelector('.stay-bar-moved') as HTMLElement).style.flexBasis).toBe('0.75%');
     expect(panel.querySelector('figcaption')).toHaveTextContent(
-      '397 stayed at their table (99.25%) 3 moved (0.75%) · of 400 guests seated before the RSVP',
+      '397 stayed at their table (99.25%) 3 moved (0.75%) out of 400 guests seated before the RSVP',
     );
 
     const moves = within(within(panel).getByRole('list', { name: 'Moved guests' })).getAllByRole('listitem');

@@ -75,7 +75,7 @@ export function ComparisonPanel({ comparison: c, reasons, onShowAffected }: Prop
             <span className="key-item">
               <span className="key key-moved" aria-hidden="true" /> {c.moved.length} moved ({movedShare})
             </span>{' '}
-            <span>· of {plural(c.stillAttending, 'guest')} seated before the RSVP</span>
+            <span>out of {plural(c.stillAttending, 'guest')} seated before the RSVP</span>
           </figcaption>
         </figure>
       )}

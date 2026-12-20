@@ -196,7 +196,7 @@ input[type='number'] {
 }
 
 input[type='number'] {
-  width: 5.5rem;
+  width: 4.5rem;
 }
 
 input[type='checkbox'],
@@ -970,7 +970,7 @@ fieldset {
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 8px;
 }
 
@@ -1160,7 +1160,12 @@ fieldset.guests {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 6px 10px;
+}
+
+.guest-row button.quiet {
+  margin-left: auto;
+  padding: 4px 6px;
 }
 
 .guest-row .field-error {
