@@ -1,0 +1,137 @@
+$ scripts/sam_local_api.sh   # sam local start-api: the real Lambda handlers in Docker, against DynamoDB Local
+No current session found, using default AWS::AccountId
+Mounting GetLatestPlanFunction at http://127.0.0.1:3000/events/{eventId}/plans/latest [GET, OPTIONS]
+Mounting StartRsvpFunction at http://127.0.0.1:3000/events/{eventId}/rsvp [POST, OPTIONS]
+Mounting GetDiffFunction at http://127.0.0.1:3000/events/{eventId}/diff [GET, OPTIONS]
+Mounting GetEventFunction at http://127.0.0.1:3000/events/{eventId} [GET, OPTIONS]
+Mounting StartSolveFunction at http://127.0.0.1:3000/events/{eventId}/solve [POST, OPTIONS]
+Mounting SeedEventFunction at http://127.0.0.1:3000/events/{eventId}/seed [POST, OPTIONS]
+Mounting HealthFunction at http://127.0.0.1:3000/health [GET, OPTIONS]
+Mounting GetExecutionFunction at http://127.0.0.1:3000/executions/{executionId} [GET, OPTIONS]
+You can now browse to the above endpoints to invoke your functions. You do not need to restart/reload SAM CLI while working on your functions, changes will be reflected instantly/automatically. If you used sam build before running local commands, you will need to re-run sam build for the changes to be picked up. You only need to restart SAM CLI if you update your AWS SAM template
+2026-12-20 00:33:37 WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on http://127.0.0.1:3000
+2026-12-20 00:33:37 Press CTRL+C to quit
+Invoking shaadi.api.health (python3.12)
+Local image is up-to-date
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: 21c3edb5ff1d7dc780fb9226bf7daa3314a63d4a09b9b3d908c15a2a06c11ef8
+START RequestId: a5f1135a-fa0d-4244-ba06-a2cd95839fd8 Version: $LATEST
+END RequestId: a5f1135a-fa0d-4244-ba06-a2cd95839fd8
+REPORT RequestId: a5f1135a-fa0d-4244-ba06-a2cd95839fd8	Init Duration: 0.02 ms	Duration: 808.75 ms	Billed Duration: 809 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:45 127.0.0.1 - - [20/Dec/2026 00:33:45] "GET /health HTTP/1.1" 200 -
+Invoking shaadi.api.health (python3.12)
+Lambda function 'HealthFunction' is already running
+START RequestId: c44a9055-deee-47d0-9566-56ae0d1cd4ea Version: $LATEST
+END RequestId: c44a9055-deee-47d0-9566-56ae0d1cd4ea
+REPORT RequestId: c44a9055-deee-47d0-9566-56ae0d1cd4ea	Duration: 1.29 ms	Billed Duration: 2 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:46 127.0.0.1 - - [20/Dec/2026 00:33:46] "GET /health HTTP/1.1" 200 -
+Invoking shaadi.api.seed_event (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: e2cedfeaaea3e2a285892ebfb21a0823dbd2a5e638c4be12034954211d3d6916
+START RequestId: 64dd33ff-f093-4db9-8464-cd206e612338 Version: $LATEST
+END RequestId: 64dd33ff-f093-4db9-8464-cd206e612338
+REPORT RequestId: 64dd33ff-f093-4db9-8464-cd206e612338	Init Duration: 0.02 ms	Duration: 486.70 ms	Billed Duration: 487 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:47 127.0.0.1 - - [20/Dec/2026 00:33:47] "POST /events/e2e-40185eff/seed HTTP/1.1" 200 -
+Invoking shaadi.api.get_event (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: 9515888cb4dda122261899725541c3af6d1a2d108b6eadde40e1489754ce6104
+START RequestId: 435c2eda-5876-4a5a-ab1c-695e902544a1 Version: $LATEST
+END RequestId: 435c2eda-5876-4a5a-ab1c-695e902544a1
+REPORT RequestId: 435c2eda-5876-4a5a-ab1c-695e902544a1	Init Duration: 0.04 ms	Duration: 554.28 ms	Billed Duration: 555 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:48 127.0.0.1 - - [20/Dec/2026 00:33:48] "GET /events/e2e-40185eff HTTP/1.1" 200 -
+Invoking shaadi.api.start_solve (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: 78d141451d381b4aad57618c09c90adc83b1ade6f7095354e5f1d6c9bbaea76e
+START RequestId: 9007c2dd-1136-4dd0-b473-2e8ca204096e Version: $LATEST
+END RequestId: 9007c2dd-1136-4dd0-b473-2e8ca204096e
+REPORT RequestId: 9007c2dd-1136-4dd0-b473-2e8ca204096e	Init Duration: 0.03 ms	Duration: 1683.63 ms	Billed Duration: 1684 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:50 127.0.0.1 - - [20/Dec/2026 00:33:50] "POST /events/e2e-40185eff/solve HTTP/1.1" 202 -
+Invoking shaadi.api.get_execution (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: 2e5be6afad4f0cc767efbf45d78b48b5560b541d95896e851c2937f07c8e5158
+START RequestId: 857c1ee2-ad16-40d1-950d-a969bd7eab8e Version: $LATEST
+END RequestId: 857c1ee2-ad16-40d1-950d-a969bd7eab8e
+REPORT RequestId: 857c1ee2-ad16-40d1-950d-a969bd7eab8e	Init Duration: 0.03 ms	Duration: 333.36 ms	Billed Duration: 334 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:51 127.0.0.1 - - [20/Dec/2026 00:33:51] "GET /executions/solve-c8e8610ba5274073bfb1639eeb24b631 HTTP/1.1" 200 -
+Invoking shaadi.api.get_latest_plan (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: 0bf1fb86a7d3455897017704500d37d187f5224e5abfe5e6c6e3d597e7220e88
+START RequestId: 18b44eb4-3b9e-4d7c-b520-c332a071c8b0 Version: $LATEST
+END RequestId: 18b44eb4-3b9e-4d7c-b520-c332a071c8b0
+REPORT RequestId: 18b44eb4-3b9e-4d7c-b520-c332a071c8b0	Init Duration: 0.03 ms	Duration: 291.43 ms	Billed Duration: 292 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:52 127.0.0.1 - - [20/Dec/2026 00:33:52] "GET /events/e2e-40185eff/plans/latest HTTP/1.1" 200 -
+Invoking shaadi.api.start_rsvp (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: e7f7c9258312b8ad9fa2f11eac687d2924aa384245a3b3c2bdf2ab91848971a4
+START RequestId: 0e9bfff0-f76b-46bb-bb2b-4833cc177097 Version: $LATEST
+END RequestId: 0e9bfff0-f76b-46bb-bb2b-4833cc177097
+REPORT RequestId: 0e9bfff0-f76b-46bb-bb2b-4833cc177097	Init Duration: 0.04 ms	Duration: 920.35 ms	Billed Duration: 921 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:53 127.0.0.1 - - [20/Dec/2026 00:33:53] "POST /events/e2e-40185eff/rsvp HTTP/1.1" 202 -
+Invoking shaadi.api.get_execution (python3.12)
+Lambda function 'GetExecutionFunction' is already running
+START RequestId: 667c3027-61db-4914-9c0b-1c6cabef11ce Version: $LATEST
+END RequestId: 667c3027-61db-4914-9c0b-1c6cabef11ce
+REPORT RequestId: 667c3027-61db-4914-9c0b-1c6cabef11ce	Duration: 8.65 ms	Billed Duration: 9 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:53 127.0.0.1 - - [20/Dec/2026 00:33:53] "GET /executions/rsvp-f84930e70e5646a08e597a7aa24ff201 HTTP/1.1" 200 -
+Invoking shaadi.api.get_latest_plan (python3.12)
+Lambda function 'GetLatestPlanFunction' is already running
+START RequestId: a901337a-22aa-4090-88e3-ea47a923ec4a Version: $LATEST
+END RequestId: a901337a-22aa-4090-88e3-ea47a923ec4a
+REPORT RequestId: a901337a-22aa-4090-88e3-ea47a923ec4a	Duration: 6.17 ms	Billed Duration: 7 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:53 127.0.0.1 - - [20/Dec/2026 00:33:53] "GET /events/e2e-40185eff/plans/latest HTTP/1.1" 200 -
+Invoking shaadi.api.get_diff (python3.12)
+Using local image: public.ecr.aws/lambda/python:3.12-rapid-arm64.
+
+Mounting ~/shadi-solver/backend/src as /var/task:ro,delegated, inside runtime container
+SAM_CONTAINER_ID: b41302122f7210d84a7b76a357fbf010e77a15e0e95926331f5c5a92d07e9fc3
+START RequestId: 7ab44df5-4c10-4b62-9179-7f9f075b74e2 Version: $LATEST
+END RequestId: 7ab44df5-4c10-4b62-9179-7f9f075b74e2
+REPORT RequestId: 7ab44df5-4c10-4b62-9179-7f9f075b74e2	Init Duration: 0.02 ms	Duration: 487.40 ms	Billed Duration: 488 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:54 127.0.0.1 - - [20/Dec/2026 00:33:54] "GET /events/e2e-40185eff/diff?from=1&to=2 HTTP/1.1" 200 -
+Invoking shaadi.api.get_execution (python3.12)
+Lambda function 'GetExecutionFunction' is already running
+START RequestId: 9c72a9a5-f18c-4c6e-bb7a-752fa6618b5a Version: $LATEST
+END RequestId: 9c72a9a5-f18c-4c6e-bb7a-752fa6618b5a
+REPORT RequestId: 9c72a9a5-f18c-4c6e-bb7a-752fa6618b5a	Duration: 10.13 ms	Billed Duration: 11 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:54 127.0.0.1 - - [20/Dec/2026 00:33:54] "GET /executions/solve-00000000000000000000000000000000 HTTP/1.1" 404 -
+Invoking shaadi.api.start_solve (python3.12)
+Lambda function 'StartSolveFunction' is already running
+START RequestId: 587f7dd8-5aee-406e-b0cc-c9c238f120d5 Version: $LATEST
+END RequestId: 587f7dd8-5aee-406e-b0cc-c9c238f120d5
+REPORT RequestId: 587f7dd8-5aee-406e-b0cc-c9c238f120d5	Duration: 18.34 ms	Billed Duration: 19 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:54 127.0.0.1 - - [20/Dec/2026 00:33:54] "POST /events/no-such-event/solve HTTP/1.1" 404 -
+Invoking shaadi.api.start_rsvp (python3.12)
+Lambda function 'StartRsvpFunction' is already running
+START RequestId: 16d5f7ff-0d86-4fc0-ab56-0067b2c02cf3 Version: $LATEST
+END RequestId: 16d5f7ff-0d86-4fc0-ab56-0067b2c02cf3
+REPORT RequestId: 16d5f7ff-0d86-4fc0-ab56-0067b2c02cf3	Duration: 0.96 ms	Billed Duration: 1 ms	Memory Size: 256 MB	Max Memory Used: 256 MB	
+
+2026-12-20 00:33:54 127.0.0.1 - - [20/Dec/2026 00:33:54] "POST /events/e2e-40185eff/rsvp HTTP/1.1" 400 -

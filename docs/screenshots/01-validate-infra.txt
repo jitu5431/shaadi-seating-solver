@@ -1,0 +1,9 @@
+$ scripts/validate_infra.sh
+== cfn-lint 1.64.0 on template.yaml
+no findings
+== SAM CLI, version 1.175.0 validate --lint
+template.yaml is a valid SAM Template
+== asl-validator 4.0.0 on statemachines/*.asl.json
+✓ State machine definition "statemachines/solve.asl.json" is valid
+✓ State machine definition "statemachines/repair.asl.json" is valid
+exit code: 0

@@ -1,0 +1,27 @@
+$ backend/.venv/bin/python scripts/show_local_tables.py   # what the run left in DynamoDB Local
+DynamoDB Local at http://localhost:8000: shaadi-attempts, shaadi-guests, shaadi-plans, shaadi-rules, shaadi-tables
+
+shaadi-guests: 405 items
+  {'eventId': 'e2e-40185eff', 'guestId': 'G001', 'name': 'Lata Das', 'age': 85}
+  {'eventId': 'e2e-40185eff', 'guestId': 'G002', 'name': 'Arjun Arora', 'age': 50}
+  {'eventId': 'e2e-40185eff', 'guestId': 'G003', 'name': 'Priya Arora', 'age': 50}
+
+shaadi-tables: 46 items
+  {'eventId': 'e2e-40185eff', 'tableId': 'T01', 'zone': 'warm', 'capacity': 10}
+  {'eventId': 'e2e-40185eff', 'tableId': 'T02', 'zone': 'warm', 'capacity': 10}
+  {'eventId': 'e2e-40185eff', 'tableId': 'T03', 'zone': 'warm', 'capacity': 10}
+
+shaadi-rules: 1 item
+  {'eventId': 'e2e-40185eff', 'ruleId': 'R001', 'type': 'apart'}
+
+shaadi-plans: 2 items
+  e2e-40185eff v1 solve score 104, 400 guests seated, hard violations 0, stage 'solve'
+  e2e-40185eff v2 rsvp  score 208, 405 guests seated, hard violations 0, stage 'keeping the party together (2 close tables)'
+
+shaadi-attempts: 6 items
+  rsvp-f84930e70e5646a08e597a7aa24ff201 attempt-000: repaired, score 208
+  rsvp-f84930e70e5646a08e597a7aa24ff201 attempt-001: repaired, score 208
+  rsvp-f84930e70e5646a08e597a7aa24ff201 execution: SUCCEEDED, kind rsvp
+  solve-c8e8610ba5274073bfb1639eeb24b631 attempt-000: solved, score 104
+  solve-c8e8610ba5274073bfb1639eeb24b631 attempt-001: solved, score 104
+  solve-c8e8610ba5274073bfb1639eeb24b631 execution: SUCCEEDED, kind solve

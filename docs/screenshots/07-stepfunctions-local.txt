@@ -1,0 +1,19 @@
+$ backend/.venv/bin/python scripts/stepfunctions_local.py mocks   # the real steps on the sample, recorded as mocked Lambda responses
+Wrote local/stepfunctions/MockConfigFile.json: attempt scores [104, 104, 104], best attempt-000
+
+$ docker compose -f docker-compose.local.yml --profile stepfunctions up -d stepfunctions-local
+ Container shaadi-stepfunctions-local Recreate 
+ Container shaadi-stepfunctions-local Recreated 
+ Container shaadi-stepfunctions-local Starting 
+ Container shaadi-stepfunctions-local Started 
+
+$ backend/.venv/bin/python scripts/stepfunctions_local.py run   # statemachines/solve.asl.json in Step Functions Local
+Step Functions Local at http://localhost:8083: state machine shaadi-solve from backend/statemachines/solve.asl.json
+
+HappyPath (solve-60377933ce734d0887a69270bfc48b65): SUCCEEDED
+  states entered: ValidateAndPrepare -> SolveAttempts -> RunAttempt -> RunAttempt -> RunAttempt -> SelectBest -> SavePlan
+  result: version 1, score 104, best attempt 0, attempt scores [104, 104, 104]
+
+NoSuchEvent (solve-ca19be73d46b47ab988863fe0d82a34e): FAILED
+  states entered: ValidateAndPrepare -> WorkflowFailed
+  error, as GET /executions/{executionId} would show it: There is no event 'nope'. Create it with POST /events/nope/seed.

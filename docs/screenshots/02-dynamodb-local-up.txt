@@ -1,0 +1,8 @@
+$ scripts/local_aws_up.sh
+ Container shaadi-dynamodb-local Running 
+Created in DynamoDB Local: shaadi-guests, shaadi-tables, shaadi-rules, shaadi-plans, shaadi-attempts
+
+$ docker ps --filter name=shaadi
+NAMES                        IMAGE                                   STATUS         PORTS
+shaadi-dynamodb-local        amazon/dynamodb-local:3.3.2             Up 2 seconds   127.0.0.1:8000->8000/tcp
+shaadi-stepfunctions-local   amazon/aws-stepfunctions-local:latest   Up 2 minutes   127.0.0.1:8083->8083/tcp

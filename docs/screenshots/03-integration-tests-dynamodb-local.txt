@@ -1,0 +1,20 @@
+$ AWS_ENDPOINT_URL=http://localhost:8000 .venv/bin/python -m pytest -v -k dynamodb   # tests named dynamodb; the store and workflow ones run against DynamoDB Local
+platform darwin -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- ~/shadi-solver/backend/.venv/bin/python
+tests/test_services.py::test_inside_lambda_the_defaults_are_dynamodb_and_a_local_runner_that_finishes_first PASSED [  7%]
+tests/test_services.py::test_unknown_backends_are_refused[env0-STORE_BACKEND must be memory or dynamodb] PASSED [ 14%]
+tests/test_store.py::test_an_event_reads_back_exactly_as_stored[dynamodb] PASSED [ 21%]
+tests/test_store.py::test_replacing_an_event_deletes_what_it_no_longer_has_and_its_plans[dynamodb] PASSED [ 28%]
+tests/test_store.py::test_events_are_kept_apart[dynamodb] PASSED         [ 35%]
+tests/test_store.py::test_plan_versions_count_up_and_latest_is_the_highest[dynamodb] PASSED [ 42%]
+tests/test_store.py::test_records_keep_floats_nulls_and_nesting[dynamodb] PASSED [ 50%]
+tests/test_store.py::test_a_taken_version_is_a_conflict_and_writes_nothing[dynamodb] PASSED [ 57%]
+tests/test_store.py::test_a_late_party_is_saved_with_its_plan_in_one_write[dynamodb] PASSED [ 64%]
+tests/test_store.py::test_a_failed_rsvp_write_leaves_guests_and_plans_unchanged[dynamodb] PASSED [ 71%]
+tests/test_store.py::test_attempts_list_in_order_per_execution[dynamodb] PASSED [ 78%]
+tests/test_store.py::test_executions_are_created_replaced_and_read[dynamodb] PASSED [ 85%]
+tests/test_store.py::test_returned_records_are_copies[dynamodb] PASSED   [ 92%]
+tests/test_workflow.py::test_solve_then_rsvp_on_the_sample[dynamodb] PASSED [100%]
+====================== 14 passed, 333 deselected in 3.89s ======================
+
+$ AWS_ENDPOINT_URL=http://localhost:8000 .venv/bin/python -m pytest   # the whole suite in integration mode
+344 passed, 3 skipped in 16.44s

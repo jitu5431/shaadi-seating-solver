@@ -1,0 +1,19 @@
+$ curl -s http://127.0.0.1:3000/health
+{"status": "ok", "service": "shaadi-seating-solver", "store": "dynamodb", "workflow": "local", "time": "2026-12-19T19:03:45Z"}
+
+$ SHAADI_API_URL=http://127.0.0.1:3000 .venv/bin/python -m pytest tests/test_e2e_http.py -v -s   # through sam local
+============================= test session starts ==============================
+platform darwin -- Python 3.12.16, pytest-9.2.0, pluggy-1.7.0 -- ~/shadi-solver/backend/.venv/bin/python
+rootdir: ~/shadi-solver/backend
+configfile: pyproject.toml
+plugins: cov-7.1.0
+collecting ... collected 3 items
+
+tests/test_e2e_http.py::test_health health: {'status': 'ok', 'service': 'shaadi-seating-solver', 'store': 'dynamodb', 'workflow': 'local', 'time': '2026-12-19T19:03:46Z'}
+PASSED
+tests/test_e2e_http.py::test_solve_then_seat_a_late_family solve: version 1, penalty 104, hard violations 0
+rsvp: version 2, Sharma family at T07, T16 (keeping the party together (2 close tables)), 3 moved, 0 elders or wheelchair users moved, hard violations 0
+PASSED
+tests/test_e2e_http.py::test_errors_are_readable PASSED
+
+============================== 3 passed in 7.93s ===============================
