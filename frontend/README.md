@@ -40,7 +40,7 @@ cd frontend && npm ci && npm run dev                          # the UI on http:/
 
 The API accepts 1 to 8 attempts of 0 to 60 seconds; a value outside that range falls back to the default. Vite reads these settings when `npm run dev` or `npm run build` starts, so restart or rebuild after changing one.
 
-An event that does not exist yet gets a **Load the sample guests** button, which loads the 400-guest sample under that name.
+An event that does not exist yet gets a **Load the sample guests** button, which loads the 400-guest sample under that name. On the public demo (the API's `/health` says `"access": "sessions"`), the page instead starts the visitor's own copy of the sample with `POST /sessions` and puts its id in the address; it offers no seeding or reset, only **Start a new demo copy**.
 
 ### How a run is shown
 
@@ -66,7 +66,7 @@ npm run build          # type-check, then build into dist/
 
 npx playwright install chromium   # once
 npm run test:e2e       # Playwright: starts the API (port 8799) and the UI (port 5174), then drives Chromium
-SCREENSHOTS=1 npx playwright test screenshots   # updates docs/screenshots/frontend/
+SCREENSHOTS=1 npx playwright test -c playwright.demo.config.ts screenshots   # with sam local up: docs/screenshots/frontend/
 ```
 
 The component tests mock the API with the request and response examples in [`docs/api.md`](../docs/api.md), the same examples the backend's `test_api_docs.py` checks against the real handlers.

@@ -96,6 +96,25 @@ test('the hall map key shows the accessible-table ring', async ({ page }) => {
   expect(border.colour).not.toBe('rgba(0, 0, 0, 0)');
 });
 
+test('the hall map labels the changed tables over a halo, so no ring crosses a label', async ({ page }) => {
+  // A regression: after the Sharma family's RSVP, the label of T07, between two rows of tables,
+  // was crossed by the thick ring of accessible table T01 above it.
+  await plan(page, { lateRsvp: true });
+  await page.getByRole('button', { name: 'Show the affected tables on the floor plan' }).click();
+  const labels = page.locator('.hall-map .map-id');
+  await expect(labels).not.toHaveCount(0);
+  const floor = await page.locator('.hall-map .map-walls').evaluate((el) => getComputedStyle(el).fill);
+  for (const label of await labels.all()) {
+    const style = await label.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { text: el.textContent, order: cs.paintOrder, stroke: cs.stroke, width: parseFloat(cs.strokeWidth) };
+    });
+    expect(style.order, `${style.text} draws its halo first`).toMatch(/^stroke/);
+    expect(style.stroke, `${style.text}'s halo is the floor's colour`).toBe(floor);
+    expect(style.width, `${style.text} has a halo`).toBeGreaterThan(0);
+  }
+});
+
 test('the late RSVP form keeps each guest on one line, with Remove at the end, in any font', async ({ page }) => {
   // Regressions: the age box was too wide for the form's column, which pushed Remove out of line.
   // Then CI found Remove on a line of its own in Linux's wider font: the row had fitted with 2 px
