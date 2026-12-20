@@ -16,9 +16,9 @@ Who does each item:
 | DynamoDB storage | `DynamoStore` passes the store contract tests on moto and on DynamoDB Local 3.3.2: paging, conditional plan versions, the RSVP transaction (plan and new guests together), TTL on attempts and executions. A test keeps the table definitions identical to `template.yaml`. | Real error codes for a lost conditional write or transaction, reserved words, TTL deletion, latency. A plan record is about 7.5 KB, far below the 400 KB item limit. |
 | Step Functions | `StepFunctionsRunner` passes on moto (start, describe, stop) and on a stub client (every end state, error parsing). Both state machines pass asl-validator. A test runs both definitions, state by state, with the real step handlers on the sample, and checks that their states match the local runner's steps. The solve state machine runs in Step Functions Local with mocked Lambda responses, including its failure path. | The state machines on AWS: the Lambda invocations, the Map state's parallelism, payload sizes and the error text from a failing step (L12 to L16). |
 | API handlers | Handler tests with API Gateway v2 event fixtures (`test_api.py`, `test_hardening.py`): validation, error codes, demo sessions and the IAM-only seed. The examples in `docs/api.md` run as contract tests. `sam local start-api` runs the real handlers in the Lambda Python 3.12 arm64 image against DynamoDB Local; the end-to-end HTTP test and three recorded demo runs pass through it (`docs/DEMO_RESULTS.md`). | The real API Gateway in front of them: routes, the IAM authorizer on the seed route (sam local does not emulate it), CORS, throttling, payload limits. In sam local the API functions run the workflow themselves (`WORKFLOW_BACKEND=local`), so starting a real state machine is checked only on AWS. |
-| Template | cfn-lint 1.64.0, `sam validate --lint` and `sam build` pass offline. | `sam deploy`, IAM permissions, quotas. |
+| Template | cfn-lint 1.64.0, `sam validate --lint` and `sam build` pass offline. On 20 December, `sam build` built all 13 functions. | `sam deploy`, IAM permissions, quotas. |
 | Solver | 400-guest sample, 4 attempts of 5 s in parallel: total soft penalty 104 (gap 0) on this machine. | Speed on Lambda (arm64): an attempt that runs out of time stops with `stopped_by: "time"` and may score worse. |
-| Web UI | Vitest component and page tests against the `docs/api.md` examples. Playwright end-to-end tests against the real local API: a plan, a late RSVP and its comparison, a party that cannot be seated, search and print. `npm ci` and the production build. | The Amplify build, the page on its Amplify URL calling the real API (F1 to F3), and the run times on AWS. Every time the page shows is measured in the browser; the local figures say so. |
+| Web UI | Vitest component and page tests against the `docs/api.md` examples. Playwright end-to-end tests against the real API handlers on the in-memory dev server: a plan, a late RSVP and its comparison, a party that cannot be seated, search and print. Three recorded demo runs against sam local and DynamoDB Local. `npm ci` and the production build. | The Amplify build, the page on its Amplify URL calling the real API (F1 to F4), and the run times on AWS. Every time the page shows is measured in the browser; the local figures say so. |
 
 ## 0. Offline work before deploying
 
@@ -76,6 +76,17 @@ What the local runs do not show, and why:
 - **Step Functions Local reads only the older Map field names.** Its last image (May 2024) rejects `ItemProcessor` and `ItemSelector` as a syntax error. `stepfunctions_local.py` renames them to `Iterator` and `Parameters` for the local run only. The repo keeps the current names, which AWS reads and asl-validator accepts.
 - **Step Functions Local's DescribeExecution leaves out `error` and `cause`.** `StepFunctionsRunner` then reads them from the execution's last history event. On AWS, DescribeExecution should include them (L15).
 
+### Checked again before deploying (Step 11, 20 December 2026)
+
+Offline, with telemetry off; nothing called AWS.
+
+| What | Result |
+|---|---|
+| `cd backend && sam build` (SAM CLI 1.175.0) | Build Succeeded: 13 functions, python3.12, arm64. These are Step 7's 12 plus `CreateSessionFunction` (`POST /sessions`, Step 10). No packages are added: the functions need only the standard library and the runtime's boto3. |
+| `sam local start-api` (the Step 10 runs) | 9 routes mounted, `/sessions` included. |
+| SAM CLI's own check for `sam deploy --guided` (its `auth_per_resource`, run on `template.yaml`) | Every one of the 9 functions counts as having authentication, because the HTTP API has an `Auth` block (`EnableIamAuthorizer`). So the guided deploy will not ask "*... has no authentication. Is this okay?*" (D3). |
+| `docs/iam/shaadi-deployer-policy.json` | 10 `ACCOUNT_ID` placeholders, all to replace (A2). |
+
 ## 1. Account and sign-in (you)
 
 - [ ] **A1.** Turn on MFA for the root user. Then stop using root.
@@ -98,14 +109,16 @@ What the local runs do not show, and why:
 
 - [ ] **D1.** `sam validate --lint`. This already passes offline (`scripts/validate_infra.sh`); run it again just before deploying.
 - [ ] **D2.** `sam build`. This also passes offline.
-- [ ] **D3.** `sam deploy --guided`, answering:
-  - stack `shaadi-seating-solver`, region `ap-south-1`;
-  - confirm changes before deploy: **y**;
-  - allow SAM CLI to create IAM roles: **y**;
-  - disable rollback: **n**;
-  - "*Function has no authentication. Is this okay?*": **y**, once per public route;
-  - save the arguments to `samconfig.toml`: **y**.
-- [ ] **D4.** Read `samconfig.toml` to make sure it holds no secrets, then commit it.
+- [ ] **D3.** `sam deploy --guided`, answering its prompts, in this order:
+  - Stack Name: `shaadi-seating-solver`. AWS Region: `ap-south-1`.
+  - Parameter AllowedOrigin: keep the default, `http://localhost:5173`, on this first deploy. The Amplify app does not exist yet; F3 sets its origin.
+  - Confirm changes before deploy: **y**.
+  - Allow SAM CLI IAM role creation: **y**.
+  - Disable rollback: **n**.
+  - Save arguments to configuration file: **y** (`samconfig.toml`, environment `default`).
+
+  SAM CLI 1.175.0 asks nothing about authentication for this template (see "Checked again before deploying"): it counts a route as authenticated when the HTTP API has an `Auth` block. That does not make the routes private. Only the seed route needs IAM (L2). The other 8 routes are public by design, protected by the demo sessions, CORS and throttling (section 5). If a SAM version does ask "*... has no authentication. Is this okay?*" for one of those 8 functions, answer **y**. It must never ask about `SeedEventFunction`: if it does, answer **n** and stop, because the seed route has lost its `AWS_IAM` authorizer.
+- [ ] **D4.** Read `samconfig.toml` to make sure it holds no secrets, then commit it. It also keeps `AllowedOrigin` among its `parameter_overrides`; F3 changes it.
 - [ ] **D5.** Note the `ApiUrl` output. The checks below use `API=<that URL>`.
 
 ## 3. The live API and its state machines (Claude)
@@ -131,7 +144,7 @@ What the local runs do not show, and why:
   - `POST .../solve` with `{"attempts": 12}`: 400;
   - an RSVP for a new copy (L3b) that has no plan yet: 409;
   - `GET $API/executions/solve-123`: 400.
-- [ ] **L9.** CORS preflight, after F4: `curl -i -X OPTIONS $API/events/$EVENT/solve -H "Origin: $AMPLIFY_ORIGIN" -H 'Access-Control-Request-Method: POST'` answers with `access-control-allow-origin: $AMPLIFY_ORIGIN`. The same with `Origin: https://example.com` gets no `access-control-allow-origin`.
+- [ ] **L9.** CORS preflight, after F3: `curl -i -X OPTIONS $API/events/$EVENT/solve -H "Origin: $AMPLIFY_ORIGIN" -H 'Access-Control-Request-Method: POST'` answers with `access-control-allow-origin: $AMPLIFY_ORIGIN`. The same with `Origin: https://example.com` gets no `access-control-allow-origin`.
 - [ ] **L10.** Throttling: five `POST $API/sessions` in quick succession get at least one 429. That route, like seed, solve and RSVP, allows 1 request a second, in bursts of 2.
 - [ ] **L11.** A failed run reads well. Start an RSVP on `$EVENT` that cannot be seated, e.g. `{"party": "Too many wheelchairs", "size": 20, "wheelchair": 20}` (the page's "Try an impossible request" sends 16 wheelchair users). `GET /executions/<id>` shows `FAILED` with a readable `error`, and the latest plan is unchanged.
 - [ ] **L12.** Both state machines exist and are wired: `aws stepfunctions describe-state-machine` on `shaadi-solve` and `shaadi-repair` shows type `STANDARD`, and the four Lambda ARNs in each definition are the stack's `shaadi-step-*` functions.
@@ -143,8 +156,9 @@ What the local runs do not show, and why:
 ## 4. In the console (you, or Claude with the read-only CLI)
 
 - [ ] **C1.** DynamoDB: 5 tables, all on-demand.
-  - For `demo`: 400 guests (405 after L6), 46 tables, 1 rule, and plans 1 and 2.
-  - In `shaadi-attempts`: items `attempt-000` to `attempt-003`, and an `execution` item for each run, all with `expiresAt`.
+  - For `demo` (seeded in L2): 400 guests, 46 tables, 1 rule and no plan. On AWS the shared event is read-only (L3b), so the runs below are on `$EVENT`.
+  - For `$EVENT`: 400 guests (405 after L6), 46 tables, 1 rule, and plans 1 and 2. Every item has `expiresAt`, 7 days after it was written.
+  - In `shaadi-attempts`: `attempt-000` to `attempt-003` for L4's solve and `attempt-000` and `attempt-001` for L6's RSVP, under each run's execution id, all with `expiresAt`. There is no `execution` item on AWS: Step Functions keeps the executions, and only the local runner writes that item.
   - TTL is enabled on `expiresAt`.
 - [ ] **C2.** Step Functions: the solve execution's graph shows the Map state running 4 attempts in parallel; the failed run from L11 shows which step failed.
 - [ ] **C3.** Lambda: every function runs `python3.12` on `arm64` with the planned memory. The CloudWatch logs show no unexpected errors.
@@ -176,12 +190,18 @@ The build settings are in the repository: `amplify.yml` at the repository root, 
 - [ ] **F1.** In the Amplify console: Create new app, GitHub, this repository, branch `main`. Tick "My app is a monorepo" and enter `frontend`. Check that the build settings shown are the repository's `amplify.yml`.
 - [ ] **F2.** Under Hosting, Environment variables, set `VITE_API_URL` to the `ApiUrl` output (section 3). Then build. In the build log, `node --version` prints v22, and the check prints "The page will call the API at https://...".
   - If `nvm install` fails in the build image: under Build settings, Build image settings, add a live package update with Node.js version 22, and delete the `nvm install` line from `amplify.yml`.
-- [ ] **F3.** Deploy. On the Amplify URL, the page starts its own demo copy (`POST /sessions`), and a solve and an RSVP work, with no CORS errors in the browser console. Then run the demo of `docs/DEMO_CHECKLIST.md`, Path B, on that URL.
-- [ ] **F4.** Limit CORS to the Amplify origin: `sam deploy --parameter-overrides AllowedOrigin=https://main.<app-id>.amplifyapp.com`, the exact origin (scheme and host, no path, no trailing slash). The parameter sets both API Gateway's CORS and the functions' `CORS_ALLOW_ORIGIN`; until then it is `http://localhost:5173`, so a page on another origin cannot call the API. Then repeat L9 with that origin and with another one.
+- [ ] **F3.** Once the Amplify app exists, set `AllowedOrigin` to its origin. Until then it is `http://localhost:5173`, so the page on its Amplify URL cannot call the API: its browser calls fail CORS. From `backend/`:
+
+  ```sh
+  sam deploy --parameter-overrides AllowedOrigin=https://main.<app-id>.amplifyapp.com --save-params
+  ```
+
+  Use the exact origin: scheme and host, no path, no trailing slash. The parameter sets both API Gateway's CORS and the functions' `CORS_ALLOW_ORIGIN`. `--save-params` writes the new origin to `samconfig.toml`, so a later plain `sam deploy` does not put `http://localhost:5173` back; check the file and commit it (D4). Then repeat L9 with that origin and with another one.
+- [ ] **F4.** On the Amplify URL, the page starts its own demo copy (`POST /sessions`), and a solve and an RSVP work, with no CORS errors in the browser console. Then run the demo of `docs/DEMO_CHECKLIST.md`, Path B, on that URL.
 
 How the public demo is protected (built in Step 10; each still to check on AWS):
 
-- [ ] **CORS.** One exact origin, the `AllowedOrigin` parameter (F4); never `*`. Local runs allow the local UI origins instead (`backend/env.local.json`).
+- [ ] **CORS.** One exact origin, the `AllowedOrigin` parameter (F3); never `*`. Local runs allow the local UI origins instead (`backend/env.local.json`).
 - [ ] **Each visitor works on their own copy.** The stack sets `DEMO_ACCESS=sessions`. The page starts a copy of the sample with `POST /sessions`, under an unguessable id (96 random bits) that expires after 7 days, and remembers it in the page's address. Solves and RSVPs work only on such copies, so visitors cannot change each other's plans or the shared `demo` event (403), and cannot find another visitor's copy unless its link is shared.
 - [ ] **Seeding needs IAM.** API Gateway lets `POST /events/{eventId}/seed` through only when it is signed with IAM credentials (L2), and the handler checks again. The page offers no seed or reset on the public demo, only "Start a new demo copy".
 - [ ] **Throttling.** 20 requests a second (bursts of 40) per route; seed, sessions, solve and RSVP each 1 a second (bursts of 2). An HTTP API cannot use AWS WAF directly (REST APIs can), so these limits and the budget alert (A4) are what stop abuse. Check them on AWS (C4, L10). Throttling is not authentication.
