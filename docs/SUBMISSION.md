@@ -13,7 +13,7 @@ The fields for the Winter Hacks submission form, and the hackathon's requirement
 | Demo video URL | **Pending:** the YouTube link (public or unlisted), once the video is recorded. |
 | One-line description (true today) | Seats 400 winter-wedding guests (elders warm, wheelchairs at step-free tables, feuding uncles apart, families together) and re-seats a late RSVP moving few guests; an AWS SAM stack, running locally on the SAM CLI and DynamoDB Local. |
 | One-line description (after Step 12) | Seats 400 winter-wedding guests (elders warm, wheelchairs at step-free tables, feuding uncles apart, families together) and re-seats a late RSVP moving few guests, on AWS Lambda, Step Functions, DynamoDB, API Gateway and Amplify. [TODO Step 12: use only once each of these runs on AWS] |
-| Writeup | Today: the text below, from [WRITEUP.local.md](../WRITEUP.local.md). After Step 12: [WRITEUP.aws.md](../WRITEUP.aws.md), once every `[TODO Step 12: ...]` in it is filled in or deleted, together with its note. |
+| Writeup | [WRITEUP.aws.md](../WRITEUP.aws.md): the four-tab app, checked on AWS on 20 December 2026. |
 
 ### Writeup text (true today)
 
