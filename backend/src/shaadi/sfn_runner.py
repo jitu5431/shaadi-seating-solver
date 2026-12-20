@@ -79,7 +79,9 @@ class StepFunctionsRunner:
         if not solve_arn or not rsvp_arn:
             raise RuntimeError("WORKFLOW_BACKEND=aws needs SOLVE_STATE_MACHINE_ARN and RSVP_STATE_MACHINE_ARN.")
         endpoint = os.environ.get("AWS_ENDPOINT_URL_SFN") or os.environ.get("AWS_ENDPOINT_URL") or None
-        return cls(boto3.client("stepfunctions", endpoint_url=endpoint), solve_arn, rsvp_arn)
+        from .dynamo_store import client_config
+
+        return cls(boto3.client("stepfunctions", endpoint_url=endpoint, config=client_config()), solve_arn, rsvp_arn)
 
     def start_solve(self, event_id: str, options: Item) -> Item:
         return self._start("solve", event_id, options)

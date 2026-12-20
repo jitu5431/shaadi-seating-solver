@@ -10,13 +10,23 @@ Items (the keys are defined in backend/template.yaml; TABLES below matches it):
                        attemptId "attempt-000", "attempt-001", ...: one solver attempt
                        attemptId "execution": the execution record
 
+Every table has TTL on ``expiresAt``. A demo session's items (event ids session-...,
+POST /sessions) carry it, so a visitor's copy of the sample disappears after
+SESSION_TTL_DAYS; other events' items never expire.
+
 ``position`` keeps each list in its original order, so an event read back is exactly
 the event that was stored; the solver's results depend on that order. ``isElder`` is
 stored for people browsing the table and ignored on reading: the model derives it
 from the age.
 
 New plan versions are written with a condition (the version must not exist), and a
-late RSVP's plan and new guests go in one transaction. Floats are stored as Decimal
+late RSVP's plan and new guests go in one transaction. Both are idempotent: if a retried
+write finds its version already saved by the same execution, that earlier write was its
+own, and it succeeds instead of saving the plan twice. The transaction also carries a
+ClientRequestToken, so DynamoDB itself ignores a repeat within 10 minutes.
+
+The client has short timeouts and retries throttling and transient errors a few times,
+with exponential backoff and jitter (botocore's "standard" mode). Floats are stored as Decimal
 and read back as int or float (``plain``). Every attribute name in an expression is
 aliased (#k), because DynamoDB reserves words such as ``version`` and ``status``.
 
@@ -26,6 +36,7 @@ Set AWS_ENDPOINT_URL (or AWS_ENDPOINT_URL_DYNAMODB) to use DynamoDB Local, and t
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import time
@@ -34,7 +45,7 @@ from decimal import Decimal
 from typing import Any
 
 from .models import Event, Guest, Rule, Table
-from .ports import ATTEMPT_PREFIX, ConflictError, Item, attempt_id
+from .ports import ATTEMPT_PREFIX, ConflictError, Item, attempt_id, session_expiry
 
 # Environment variable -> (default table name, partition key, sort key, sort key type).
 TABLES: dict[str, tuple[str, str, str, str]] = {
@@ -49,6 +60,27 @@ TTL_DAYS = 7
 EXECUTION_KEY = "execution"
 # Tries to take the next plan version when another writer takes it first.
 SAVE_TRIES = 5
+# Client timeouts (seconds) and tries per call. The API functions have 29 s; three tries of
+# at most 2 + 6 s, with backoff, fit inside it.
+CONNECT_TIMEOUT_S = 2
+READ_TIMEOUT_S = 6
+MAX_ATTEMPTS = 3
+
+
+def client_config() -> Any:
+    """botocore settings for every AWS client of the app: short timeouts, and standard retries
+    (exponential backoff with jitter) for throttling, 5xx answers and lost connections."""
+    from botocore.config import Config  # pyright: ignore[reportMissingImports]
+
+    return Config(
+        connect_timeout=CONNECT_TIMEOUT_S,
+        read_timeout=READ_TIMEOUT_S,
+        retries={"mode": "standard", "max_attempts": MAX_ATTEMPTS},
+    )
+
+
+def _with_expiry(item: Item, expires_at: int | None) -> Item:
+    return {**item, TTL_ATTRIBUTE: expires_at} if expires_at is not None else item
 
 
 def guest_item(event_id: str, position: int, g: Guest) -> Item:
@@ -172,13 +204,15 @@ class DynamoStore:
 
     # ---- events ----
 
-    def replace_event(self, event_id: str, event: Event) -> int:
+    def replace_event(self, event_id: str, event: Event, *, expires_at: int | None = None) -> int:
         """Store the event's guests, tables and rules, and delete any others stored under
-        the same event id, and the event's plans. Returns how many old items were deleted."""
+        the same event id, and the event's plans. Returns how many old items were deleted.
+        ``expires_at`` (Unix seconds) goes on every item, for DynamoDB TTL."""
+        ttl = expires_at
         parts = [
-            (self.guests, "guestId", [guest_item(event_id, i, g) for i, g in enumerate(event.guests)]),
-            (self.tables, "tableId", [table_item(event_id, i, t) for i, t in enumerate(event.tables)]),
-            (self.rules, "ruleId", [rule_item(event_id, i, r) for i, r in enumerate(event.rules)]),
+            (self.guests, "guestId", [_with_expiry(guest_item(event_id, i, g), ttl) for i, g in enumerate(event.guests)]),
+            (self.tables, "tableId", [_with_expiry(table_item(event_id, i, t), ttl) for i, t in enumerate(event.tables)]),
+            (self.rules, "ruleId", [_with_expiry(rule_item(event_id, i, r), ttl) for i, r in enumerate(event.rules)]),
             (self.plans, "version", []),  # plans of the old event no longer fit: a reseed starts afresh
         ]
         deleted = 0
@@ -235,7 +269,8 @@ class DynamoStore:
     def _write_plan(
         self, event_id: str, record: Item, version: int, new_guests: Sequence[Guest], first_position: int
     ) -> None:
-        item = to_dynamo({**record, "eventId": event_id, "version": version})
+        expires_at = session_expiry(event_id)
+        item = to_dynamo(_with_expiry({**record, "eventId": event_id, "version": version}, expires_at))
         parent = record.get("parentVersion")
         if parent is None and not new_guests:
             try:
@@ -246,6 +281,8 @@ class DynamoStore:
                 )
             except Exception as exc:
                 if _error_code(exc) == "ConditionalCheckFailedException":
+                    if self._saved_by(event_id, version, record):
+                        return  # a retry of this execution's own write, which went through
                     raise ConflictError(f"Plan version {version} of event {event_id!r} already exists.") from None
                 raise
             return
@@ -276,17 +313,20 @@ class DynamoStore:
                 {
                     "Put": {
                         "TableName": self.guests.name,
-                        "Item": guest_item(event_id, first_position + i, guest),
+                        "Item": _with_expiry(guest_item(event_id, first_position + i, guest), expires_at),
                         "ConditionExpression": "attribute_not_exists(#g)",
                         "ExpressionAttributeNames": {"#g": "guestId"},
                     }
                 }
             )
+        token = hashlib.sha256(f"{event_id}\n{version}\n{record.get('executionId')}".encode()).hexdigest()[:36]
         try:
             # The client of a boto3 resource converts plain Python values, as the Table methods do.
-            self.plans.meta.client.transact_write_items(TransactItems=actions)
+            self.plans.meta.client.transact_write_items(TransactItems=actions, ClientRequestToken=token)
         except Exception as exc:
             if _error_code(exc) in ("TransactionCanceledException", "TransactionConflictException"):
+                if self._saved_by(event_id, version, record):
+                    return  # a retry of this execution's own transaction, which went through
                 raise ConflictError(
                     f"Could not save plan version {version} of event {event_id!r}: the version already exists, "
                     "the plan it builds on is gone, or a new guest id is taken."
@@ -303,12 +343,22 @@ class DynamoStore:
             Limit=1,
         )
         items = response.get("Items", [])
-        return plain(items[0]) if items else None
+        return _plan_record(items[0]) if items else None
 
     def get_plan(self, event_id: str, version: int) -> Item | None:
         response = self.plans.get_item(Key={"eventId": event_id, "version": version})
         item = response.get("Item")
-        return plain(item) if item else None
+        return _plan_record(item) if item else None
+
+    def _saved_by(self, event_id: str, version: int, record: Item) -> bool:
+        """Whether plan ``version`` exists and was saved by the execution saving ``record``."""
+        execution_id = record.get("executionId")
+        if not execution_id:
+            return False
+        saved = self.plans.get_item(
+            Key={"eventId": event_id, "version": version}, ConsistentRead=True, ProjectionExpression="executionId"
+        ).get("Item")
+        return bool(saved) and saved.get("executionId") == execution_id
 
     # ---- attempts and executions ----
 
@@ -397,6 +447,12 @@ def _expiry() -> int:
     return int(time.time()) + TTL_DAYS * 24 * 3600
 
 
+def _plan_record(item: Item) -> Item:
+    record = plain(item)
+    record.pop(TTL_ATTRIBUTE, None)
+    return record
+
+
 def table_names() -> dict[str, str]:
     """Table names by environment variable (GUESTS_TABLE, ...), defaulting to the template's names."""
     return {env: os.environ.get(env) or default for env, (default, *_) in TABLES.items()}
@@ -410,7 +466,7 @@ def endpoint_url() -> str | None:
 def dynamodb_resource() -> Any:
     import boto3  # pyright: ignore[reportMissingImports]  # in the Lambda runtime; a dev dependency locally
 
-    return boto3.resource("dynamodb", endpoint_url=endpoint_url())
+    return boto3.resource("dynamodb", endpoint_url=endpoint_url(), config=client_config())
 
 
 def dynamo_store(db: Any = None) -> DynamoStore:
@@ -446,9 +502,8 @@ def create_tables(db: Any = None) -> list[str]:
             ],
         )
         table.wait_until_exists()
-        if env == "ATTEMPTS_TABLE":
-            db.meta.client.update_time_to_live(
-                TableName=name, TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE}
-            )
+        db.meta.client.update_time_to_live(
+            TableName=name, TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE}
+        )
         created.append(name)
     return created

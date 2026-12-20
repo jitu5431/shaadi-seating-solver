@@ -31,6 +31,8 @@ score, metrics, reasons, assignments (and, for an RSVP, stage and diff).
 from __future__ import annotations
 
 import re
+import secrets
+import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -45,6 +47,11 @@ STATUSES = ("RUNNING", "SUCCEEDED", "FAILED")
 EXECUTION_ID = re.compile(r"(solve|rsvp)-[0-9a-f]{32}")
 # Attempt ids in the attempts table and in the state machines: attempt-000, attempt-001, ...
 ATTEMPT_PREFIX = "attempt-"
+# A demo session is one visitor's private copy of the sample event (POST /sessions), under an
+# unguessable id. Its items expire (DynamoDB TTL) SESSION_TTL_DAYS after they are written.
+SESSION_PREFIX = "session-"
+SESSION_ID = re.compile(r"session-[0-9a-f]{24}")
+SESSION_TTL_DAYS = 7
 
 
 class ConflictError(Exception):
@@ -55,9 +62,10 @@ class ConflictError(Exception):
 class Store(Protocol):
     """Storage for events (guests, tables and rules), their plans, and workflow runs."""
 
-    def replace_event(self, event_id: str, event: Event) -> int:
+    def replace_event(self, event_id: str, event: Event, *, expires_at: int | None = None) -> int:
         """Store the event, replacing everything the event id had: its guests, tables,
-        rules and plans. Returns how many old items were deleted."""
+        rules and plans. Returns how many old items were deleted. ``expires_at`` (Unix
+        seconds) lets a store that can expire items (DynamoDB TTL) remove them then."""
         ...
 
     def load_event(self, event_id: str) -> Event | None:
@@ -76,7 +84,9 @@ class Store(Protocol):
         """Save a new plan version, and return its number.
 
         ``version=None`` takes the next version after the latest. A given version must
-        not exist yet. If ``record["parentVersion"]`` is set, that plan must still exist.
+        not exist yet, unless the same execution (``record["executionId"]``) saved it: then
+        this is a retry of a save that went through, and it returns that version without
+        writing again. If ``record["parentVersion"]`` is set, that plan must still exist.
         ``new_guests`` (a late party) are added to the event in the same atomic write,
         at positions from ``first_position``; their ids must be new. If any condition
         fails, nothing is written and ConflictError is raised.
@@ -113,6 +123,19 @@ class WorkflowRunner(Protocol):
     def start_rsvp(self, event_id: str, request: Item) -> Item: ...
 
     def describe(self, execution_id: str) -> Item | None: ...
+
+
+def new_session_id() -> str:
+    """A fresh demo-session event id: session- and 24 random hex digits (96 bits)."""
+    return f"{SESSION_PREFIX}{secrets.token_hex(12)}"
+
+
+def session_expiry(event_id: str, now: float | None = None) -> int | None:
+    """When a demo session's items expire (Unix seconds), counted from ``now``; None for any
+    other event, whose items never expire."""
+    if not SESSION_ID.fullmatch(event_id):
+        return None
+    return int(time.time() if now is None else now) + SESSION_TTL_DAYS * 24 * 3600
 
 
 def now_iso() -> str:

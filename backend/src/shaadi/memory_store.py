@@ -30,7 +30,8 @@ class InMemoryStore:
         self._attempts: dict[str, dict[int, Item]] = {}
         self._executions: dict[str, Item] = {}
 
-    def replace_event(self, event_id: str, event: Event) -> int:
+    def replace_event(self, event_id: str, event: Event, *, expires_at: int | None = None) -> int:
+        # expires_at is ignored: everything here lasts only as long as the process.
         with self._lock:
             old = self._events.get(event_id)
             deleted = 0
@@ -69,6 +70,8 @@ class InMemoryStore:
             if version is None:
                 version = max(plans, default=0) + 1
             if version in plans:
+                if record.get("executionId") and plans[version].get("executionId") == record["executionId"]:
+                    return version  # a retry of this execution's own save, which went through (as in DynamoStore)
                 raise ConflictError(f"Plan version {version} of event {event_id!r} already exists.")
             parent = stored.get("parentVersion")
             if parent is not None and parent not in plans:
