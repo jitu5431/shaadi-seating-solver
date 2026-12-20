@@ -1,6 +1,6 @@
 # Shaadi Seating Solver
 
-[![CI](https://github.com/jitu5431/shaadi-seating-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/jitu5431/shaadi-seating-solver/actions/workflows/ci.yml)
+[![CI](https://github.com/jishu123456789/shaadi-seating-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/jishu123456789/shaadi-seating-solver/actions/workflows/ci.yml)
 
 Seats 400 guests at a winter wedding: grandparents away from the draught, room for wheelchairs, two feuding uncles at separate tables, and families kept together. When a family RSVPs at the last minute, it re-plans while moving as few already-seated guests as possible.
 
@@ -9,7 +9,7 @@ Built for **AWS Winter Hacks** (17 to 20 December 2026).
 ## Status
 
 - **It runs end to end locally on the AWS SAM CLI and DynamoDB Local.** `sam local start-api` runs the project's real Lambda handlers in the official Lambda image for Python 3.12 (arm64), against DynamoDB Local, with the React page on top. Three recorded runs of the full demo passed every step ([docs/DEMO_RESULTS.md](docs/DEMO_RESULTS.md)).
-- **AWS deployment: pending.** The stack (API Gateway, Lambda, Step Functions, DynamoDB, CloudWatch Logs, Amplify Hosting) is defined in `backend/template.yaml` and `amplify.yml`. It is validated offline and ready for `sam deploy`, but it has not been deployed or tested on AWS yet. The checklist for that step is [docs/AWS_HANDOFF.md](docs/AWS_HANDOFF.md).
+- **It runs on AWS.** Deployed on 20 December 2026 to ap-south-1: API Gateway, Lambda, Step Functions, DynamoDB, CloudWatch Logs and Amplify Hosting. On AWS the sample scores 104 (the benchmark) and the late Sharma family moves 3 guests. The checks and their results are in [docs/AWS_HANDOFF.md](docs/AWS_HANDOFF.md). To run your own copy, see [Deploy your own copy on AWS](#deploy-your-own-copy-on-aws).
 
 ![The late RSVP's result: 99.25% of the seating preserved](docs/screenshots/frontend/07-seating-preservation.png)
 
@@ -57,7 +57,7 @@ Today the same Lambda handlers run in `sam local start-api` against DynamoDB Loc
 
 | Tool or service | Its job in this project | How it is used today |
 |---|---|---|
-| **AWS SAM** | Infrastructure as code: `backend/template.yaml` defines 13 functions, 5 tables, the HTTP API, 2 state machines and a log group, in `ap-south-1`. | Used: `sam validate --lint` passes in CI on every push, and `sam build` passes on this computer. The deploy is pending. |
+| **AWS SAM** | Infrastructure as code: `backend/template.yaml` defines 13 functions, 5 tables, the HTTP API, 2 state machines and a log group, in `ap-south-1`. | Used: `sam validate --lint` passes in CI on every push, `sam build` passes, and `sam deploy` deployed the stack on 20 December 2026 (`scripts/deploy_aws.sh`). |
 | **AWS SAM CLI, `sam local start-api`** | Runs the API from the template on this computer. | Used: serves the 9 routes and runs the real Lambda handlers in the Lambda Python 3.12 arm64 image (Docker). The demo and its three recorded runs go through it. |
 | **DynamoDB Local** (AWS's image) | Local stand-in for DynamoDB. | Used: holds the guests, tables, rules, plan versions and run records in the local demo. The store's contract tests also pass against it. |
 | **AWS Step Functions Local** (AWS's image) | Local stand-in for Step Functions. | Used once, optionally: it ran the solve state machine with mocked Lambda responses, including its failure path. No Lambda code ran inside it. |
@@ -76,7 +76,7 @@ Today the same Lambda handlers run in `sam local start-api` against DynamoDB Loc
 1. **Greedy start.** Families are seated in order of difficulty: those with the fewest legal tables first. Families with a wheelchair user come first, since they need one of the 5 step-free tables. Then families with an elder, who must not sit in the draught. Then everyone else, larger families first. Each whole family goes to the table where it adds the least cost, and accessible seats are kept for the people who need them. A family is split only if no table can hold it.
 2. **Simulated annealing.** From that plan, the solver tries hundreds of thousands of small changes: move a guest, swap two guests, move a whole family, or exchange one family for others at another table. A change that would break a hard rule is never made. A better plan is always accepted. A slightly worse one is sometimes accepted, less often as the search cools, so it can climb out of dead ends. The best valid plan seen is the result.
 3. **Delta scoring.** Each change is scored only by what it changes at the few tables it touches, never by re-scoring the whole hall. That is what makes so many tries cheap: on this computer, a 5-second budget (1.25 million planned changes) finishes in about a second.
-4. **Parallel attempts.** A solve runs 4 independent attempts with different seeds at the same time and keeps the best. The same input always gives the same plan. On AWS the Step Functions Map state is built to run them as parallel Lambda invocations (pending until deployed); locally they run as parallel processes.
+4. **Parallel attempts.** A solve runs 4 independent attempts with different seeds at the same time and keeps the best. The same input always gives the same plan. On AWS the Step Functions Map state runs them as parallel Lambda invocations (all four start in the same millisecond); locally they run as parallel processes.
 5. **An independent check.** A separate validator, which shares nothing with the search's bookkeeping, checks every final plan. An invalid plan is never saved.
 
 The score is the sum of three penalties: elders not at warm tables, families split across tables, and uneven table loads.
@@ -187,28 +187,54 @@ cd backend && SHAADI_API_URL=http://127.0.0.1:3000 .venv/bin/python -m pytest te
 
 Details, edge cases and the regression tests: [docs/testing.md](docs/testing.md).
 
-## Deploy to AWS (pending: not run yet)
+## Deploy your own copy on AWS
 
-Nothing has been deployed. The full procedure, with a check for every step, is [docs/AWS_HANDOFF.md](docs/AWS_HANDOFF.md). In short:
+One script deploys everything to **your own** AWS account: the backend stack (API Gateway, Lambda, Step Functions, DynamoDB) and the web page (Amplify Hosting), with the API locked to the page's address. Each person uses their own AWS account and their own access key. Never share your key file, and never commit it: this repository ignores every `.csv`.
 
-1. **Account.** Create an IAM user from [docs/iam/shaadi-deployer-policy.json](docs/iam/shaadi-deployer-policy.json): replace `ACCOUNT_ID` with your account ID in all 10 places. Turn on MFA and set a budget alert. Then `aws login --region ap-south-1`.
-2. **Backend.** From `backend/`:
+### 1. Install the tools (once)
 
-   ```sh
-   sam validate --lint
-   sam build
-   sam deploy --guided   # stack shaadi-seating-solver, region ap-south-1; keep AllowedOrigin's default the first time
-   ```
+macOS with Homebrew:
 
-   Note the `ApiUrl` output.
-3. **Frontend.** In AWS Amplify Hosting, connect this repository, branch `main`, app root `frontend`; the build settings come from `amplify.yml`. Set `VITE_API_URL` to the `ApiUrl` output.
-4. **CORS.** Once the Amplify domain exists, deploy again with the page's exact origin, so that the API accepts browser calls only from it. `--save-params` keeps it in `samconfig.toml` for later deploys:
+```sh
+brew install awscli aws-sam-cli python@3.12 node zip
+```
 
-   ```sh
-   sam deploy --parameter-overrides AllowedOrigin=https://main.<app-id>.amplifyapp.com --save-params
-   ```
+Node.js must be 22.12 or later (`node --version`). On Linux or Windows (WSL), install the AWS CLI v2, the AWS SAM CLI, Python 3.12 and Node.js 22 from their websites.
 
-5. **Seed** the shared `demo` event, if wanted, with a request signed by IAM credentials (AWS_HANDOFF, L2). Visitors of the page never need it: each gets their own copy of the sample from `POST /sessions`.
+### 2. Create an access key in your AWS account (once, about 5 minutes)
+
+1. Sign in to the [AWS console](https://console.aws.amazon.com) as the account owner. Turn on MFA for the root user if it is off (account name, top right, then **Security credentials**).
+2. Open **IAM**, then **Users**, then **Create user**. Name it `shaadi-deployer`, and leave console access unticked. Choose **Attach policies directly**, tick **AdministratorAccess**, and create the user. (For a tighter policy, use [docs/iam/shaadi-deployer-policy.json](docs/iam/shaadi-deployer-policy.json) with your account ID in place of `ACCOUNT_ID`.)
+3. Open the user, then **Security credentials**, then **Create access key**. Choose **Command Line Interface (CLI)**, confirm, and create it. Click **Download .csv file**. The secret is shown only once.
+4. Recommended: in **Billing and Cost Management**, then **Budgets**, create a monthly cost budget of $5 with an email alert. In **Service Quotas**, then **AWS Lambda**, check **Concurrent executions** in Asia Pacific (Mumbai). If it says 10, request 1000. The page works with 10, but the API's maximum of 8 parallel attempts needs more.
+
+### 3. Deploy
+
+```sh
+git clone https://github.com/jishu123456789/shaadi-seating-solver.git
+cd shaadi-seating-solver
+scripts/deploy_aws.sh ~/Downloads/shaadi-deployer_accessKeys.csv
+```
+
+The script stores the key in `~/.aws/credentials` as the profile `shaadi` (it never prints it; you can delete the `.csv` afterwards), then builds and deploys the backend, builds the page and uploads it to Amplify. The first run takes about 5 minutes. At the end it prints the page's address, `https://main.<app-id>.amplifyapp.com`. Open it and press **Generate seating plan**.
+
+After changing the code, run `scripts/deploy_aws.sh` again, without the `.csv`, to update both the backend and the page.
+
+Settings, as environment variables: `REGION` (default `ap-south-1`), `PROFILE` (default `shaadi`), `STACK` and `APP_NAME` (both default `shaadi-seating-solver`). The table names are fixed, so one account and region hold one copy.
+
+### 4. Remove it
+
+```sh
+scripts/destroy_aws.sh
+```
+
+It asks first, then deletes the stack (the tables and their data included) and the Amplify app. Afterwards, delete the access key in IAM if you no longer need it.
+
+### Cost
+
+Nothing runs while nobody uses the page: Lambda, API Gateway, Step Functions and on-demand DynamoDB charge per request, and the stored data and logs are tiny (logs are kept 7 days, demo copies expire after 7 days). Measured use on 20 December 2026: a visitor who starts a copy, solves and adds a late RSVP costs about a fifth of a US cent, mostly DynamoDB writes and Step Functions transitions, and most of it is inside the AWS Free Tier for a new account. Throttling (1 new copy, solve or RSVP a second per route) caps abuse, but it is not a spending limit: the budget alert is what tells you.
+
+The full checklist behind the script, with a check for every step, is [docs/AWS_HANDOFF.md](docs/AWS_HANDOFF.md).
 
 ## Limitations
 
