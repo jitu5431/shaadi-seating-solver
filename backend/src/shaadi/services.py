@@ -25,22 +25,27 @@ class Services:
     cors_origin: str = "*"
 
 
+def store_from_env(env: Mapping[str, str] | None = None) -> tuple[str, Store]:
+    """The store the environment asks for, and its backend name."""
+    env = os.environ if env is None else env
+    in_lambda = bool(env.get("AWS_LAMBDA_FUNCTION_NAME"))
+    store_backend = (env.get("STORE_BACKEND") or ("dynamodb" if in_lambda else "memory")).lower()
+    if store_backend == "memory":
+        from .memory_store import InMemoryStore
+
+        return store_backend, InMemoryStore()
+    if store_backend == "dynamodb":
+        from .dynamo_store import dynamo_store
+
+        return store_backend, dynamo_store()
+    raise ValueError(f"STORE_BACKEND must be memory or dynamodb, not {store_backend!r}.")
+
+
 def from_env(env: Mapping[str, str] | None = None) -> Services:
     env = os.environ if env is None else env
     in_lambda = bool(env.get("AWS_LAMBDA_FUNCTION_NAME"))
 
-    store_backend = (env.get("STORE_BACKEND") or ("dynamodb" if in_lambda else "memory")).lower()
-    store: Store
-    if store_backend == "memory":
-        from .memory_store import InMemoryStore
-
-        store = InMemoryStore()
-    elif store_backend == "dynamodb":
-        from .dynamo_store import dynamo_store
-
-        store = dynamo_store()
-    else:
-        raise ValueError(f"STORE_BACKEND must be memory or dynamodb, not {store_backend!r}.")
+    store_backend, store = store_from_env(env)
 
     workflow_backend = (env.get("WORKFLOW_BACKEND") or "local").lower()
     runner: WorkflowRunner
@@ -60,6 +65,7 @@ def from_env(env: Mapping[str, str] | None = None) -> Services:
 
 
 _current: Services | None = None
+_store: Store | None = None
 
 
 def get() -> Services:
@@ -68,6 +74,17 @@ def get() -> Services:
     if _current is None:
         _current = from_env()
     return _current
+
+
+def get_store() -> Store:
+    """The store for this process, for the state machine steps (they need no workflow runner):
+    the services' store if they are in use, else one made from the environment on first use."""
+    global _store
+    if _current is not None:
+        return _current.store
+    if _store is None:
+        _store = store_from_env()[1]
+    return _store
 
 
 def use(services: Services | None) -> None:

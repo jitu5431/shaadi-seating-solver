@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  Shaadi Seating Solver: five DynamoDB tables, one HTTP API and Python 3.12 Lambda
-  functions. Deployed as the stack shaadi-seating-solver in ap-south-1 (Mumbai).
+  Shaadi Seating Solver: five DynamoDB tables, one HTTP API, Python 3.12 Lambda
+  functions and two Step Functions state machines (solve and late-RSVP repair).
+  Deployed as the stack shaadi-seating-solver in ap-south-1 (Mumbai).
 
 Globals:
   Function:
@@ -19,6 +20,9 @@ Globals:
         RULES_TABLE: !Ref RulesTable
         PLANS_TABLE: !Ref PlansTable
         ATTEMPTS_TABLE: !Ref AttemptsTable
+        # Empty on AWS (boto3 then uses DynamoDB itself). sam local sets it to DynamoDB
+        # Local through local/sam-env.json.
+        AWS_ENDPOINT_URL_DYNAMODB: ""
 
 Resources:
   # ---- DynamoDB, on-demand. sam delete removes the tables and their data. ----
@@ -141,6 +145,13 @@ Resources:
         "POST /events/{eventId}/seed":
           ThrottlingRateLimit: 1
           ThrottlingBurstLimit: 2
+        # Each solve or RSVP starts a state machine execution and its Lambda attempts.
+        "POST /events/{eventId}/solve":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 2
+        "POST /events/{eventId}/rsvp":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 2
 
   # ---- Lambda functions, each with only the DynamoDB access it needs ----
 
@@ -214,7 +225,276 @@ Resources:
             Method: GET
             Path: /events/{eventId}/plans/latest
 
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-health
+      Description: GET /health says the API is up and which adapters it uses. Reads nothing.
+      Handler: shaadi.api.health
+      Environment:
+        Variables:
+          WORKFLOW_BACKEND: aws
+          SOLVE_STATE_MACHINE_ARN: !Ref SolveStateMachine
+          RSVP_STATE_MACHINE_ARN: !Ref RepairStateMachine
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /health
+
+  StartSolveFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-start-solve
+      Description: POST /events/{eventId}/solve starts the solve state machine and answers 202 with the execution to poll.
+      Handler: shaadi.api.start_solve
+      Environment:
+        Variables:
+          WORKFLOW_BACKEND: aws
+          SOLVE_STATE_MACHINE_ARN: !Ref SolveStateMachine
+          RSVP_STATE_MACHINE_ARN: !Ref RepairStateMachine
+      Policies:
+        - Statement:
+            - Sid: ReadTheEvent
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt SolveStateMachine.Name
+      Events:
+        StartSolve:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/solve
+
+  StartRsvpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-start-rsvp
+      Description: POST /events/{eventId}/rsvp starts the repair state machine and answers 202 with the execution to poll.
+      Handler: shaadi.api.start_rsvp
+      Environment:
+        Variables:
+          WORKFLOW_BACKEND: aws
+          SOLVE_STATE_MACHINE_ARN: !Ref SolveStateMachine
+          RSVP_STATE_MACHINE_ARN: !Ref RepairStateMachine
+      Policies:
+        - Statement:
+            - Sid: ReadTheEventAndItsLatestPlan
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+                - !GetAtt PlansTable.Arn
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt RepairStateMachine.Name
+      Events:
+        StartRsvp:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/rsvp
+
+  GetExecutionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-get-execution
+      Description: GET /executions/{executionId} reports a solve or RSVP execution from Step Functions.
+      Handler: shaadi.api.get_execution
+      Environment:
+        Variables:
+          WORKFLOW_BACKEND: aws
+          SOLVE_STATE_MACHINE_ARN: !Ref SolveStateMachine
+          RSVP_STATE_MACHINE_ARN: !Ref RepairStateMachine
+      Policies:
+        - Statement:
+            - Sid: DescribeOurExecutions
+              Effect: Allow
+              Action: states:DescribeExecution
+              Resource:
+                - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${SolveStateMachine.Name}:*"
+                - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${RepairStateMachine.Name}:*"
+      Events:
+        GetExecution:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /executions/{executionId}
+
+  GetDiffFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-get-diff
+      Description: GET /events/{eventId}/diff lists the guests added, moved and removed between two plan versions.
+      Handler: shaadi.api.get_diff
+      Policies:
+        - Statement:
+            - Sid: ReadPlans
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+              Resource: !GetAtt PlansTable.Arn
+      Events:
+        GetDiff:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /events/{eventId}/diff
+
+  # ---- The state machines' steps (statemachines/*.asl.json), shared by both machines ----
+
+  PrepareStepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-step-prepare
+      Description: ValidateAndPrepare loads the event (and for an RSVP its latest plan) and plans the attempts.
+      Handler: shaadi.step_handlers.validate_and_prepare
+      Policies:
+        - Statement:
+            - Sid: ReadTheEventAndItsLatestPlan
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+                - !GetAtt PlansTable.Arn
+
+  AttemptStepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-step-attempt
+      Description: RunAttempt runs one seeded solver or repair attempt and writes its full plan to the attempts table.
+      Handler: shaadi.step_handlers.run_attempt
+      MemorySize: 1792 # one full vCPU for the solver
+      Timeout: 120 # up to 60 seconds of solving (the API's limit) plus loading and saving
+      Policies:
+        - Statement:
+            - Sid: ReadTheEvent
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+            - Sid: ReadThePlanAnRsvpBuildsOn
+              Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt PlansTable.Arn
+            - Sid: WriteTheAttempt
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt AttemptsTable.Arn
+
+  SelectStepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-step-select
+      Description: SelectBest picks the winning attempt from the summaries; reads the attempts only if none found a plan.
+      Handler: shaadi.step_handlers.select_best
+      Policies:
+        - Statement:
+            - Sid: ReadTheAttempts
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt AttemptsTable.Arn
+
+  SaveStepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-step-save
+      Description: SavePlan checks the winning plan and saves it as the next plan version (with an RSVP's new guests).
+      Handler: shaadi.step_handlers.save_plan
+      Policies:
+        - Statement:
+            - Sid: ReadTheAttempts
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt AttemptsTable.Arn
+            - Sid: ReadTheEvent
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+            - Sid: SaveTheNextPlanVersion
+              Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:ConditionCheckItem
+              Resource: !GetAtt PlansTable.Arn
+            - Sid: AddAnRsvpsNewGuests
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt GuestsTable.Arn
+
+  # ---- Step Functions: Standard workflows, each step a Lambda function ----
+
+  SolveStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: shaadi-solve
+      Type: STANDARD
+      DefinitionUri: statemachines/solve.asl.json
+      DefinitionSubstitutions:
+        PrepareFunctionArn: !GetAtt PrepareStepFunction.Arn
+        AttemptFunctionArn: !GetAtt AttemptStepFunction.Arn
+        SelectFunctionArn: !GetAtt SelectStepFunction.Arn
+        SaveFunctionArn: !GetAtt SaveStepFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PrepareStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref AttemptStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SelectStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SaveStepFunction
+
+  RepairStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: shaadi-repair
+      Type: STANDARD
+      DefinitionUri: statemachines/repair.asl.json
+      DefinitionSubstitutions:
+        PrepareFunctionArn: !GetAtt PrepareStepFunction.Arn
+        AttemptFunctionArn: !GetAtt AttemptStepFunction.Arn
+        SelectFunctionArn: !GetAtt SelectStepFunction.Arn
+        SaveFunctionArn: !GetAtt SaveStepFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PrepareStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref AttemptStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SelectStepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SaveStepFunction
+
 Outputs:
   ApiUrl:
     Description: Base URL of the HTTP API
     Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  SolveStateMachineArn:
+    Description: The solve state machine
+    Value: !Ref SolveStateMachine
+  RepairStateMachineArn:
+    Description: The late-RSVP repair state machine
+    Value: !Ref RepairStateMachine

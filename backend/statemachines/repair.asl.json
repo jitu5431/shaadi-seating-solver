@@ -1,0 +1,169 @@
+{
+  "Comment": "Shaadi Seating Solver: seat a late RSVP in the latest plan, keeping the family together and moving few guests. ValidateAndPrepare makes the late guests, SolveAttempts runs seeded repair attempts in parallel, SelectBest picks the winner and SavePlan saves it as the next plan version with the new guests. Any error ends in WorkflowFailed with a readable cause.",
+  "StartAt": "ValidateAndPrepare",
+  "TimeoutSeconds": 900,
+  "States": {
+    "ValidateAndPrepare": {
+      "Type": "Task",
+      "Comment": "Loads the event and its latest plan, makes the late party's guests with new ids, and plans one attempt per seed.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${PrepareFunctionArn}",
+        "Payload.$": "$"
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "Next": "SolveAttempts"
+    },
+    "SolveAttempts": {
+      "Type": "Map",
+      "Comment": "Independent seeded attempts in parallel, at most 8 at once.",
+      "ItemsPath": "$.attempts",
+      "ItemSelector": {
+        "kind.$": "$.kind",
+        "executionId.$": "$.executionId",
+        "eventId.$": "$.eventId",
+        "baseVersion.$": "$.baseVersion",
+        "party.$": "$.party",
+        "spec.$": "$$.Map.Item.Value"
+      },
+      "MaxConcurrency": 8,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "INLINE"
+        },
+        "StartAt": "RunAttempt",
+        "States": {
+          "RunAttempt": {
+            "Type": "Task",
+            "Comment": "One seeded attempt. Writes its full plan to the attempts table and returns only {attemptId, score, metrics}: Step Functions passes at most 256 KB between states.",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName": "${AttemptFunctionArn}",
+              "Payload.$": "$"
+            },
+            "OutputPath": "$.Payload",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.results",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "Next": "SelectBest"
+    },
+    "SelectBest": {
+      "Type": "Task",
+      "Comment": "Picks the winning attempt from the summaries (see workflow.py for the order).",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SelectFunctionArn}",
+        "Payload.$": "$"
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "Next": "SavePlan"
+    },
+    "SavePlan": {
+      "Type": "Task",
+      "Comment": "Checks the winning plan with the independent validator and saves it as the event's next plan version. Its output is the execution's result.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SaveFunctionArn}",
+        "Payload.$": "$"
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "End": true
+    },
+    "WorkflowFailed": {
+      "Type": "Fail",
+      "Comment": "Ends the execution with the caught error. The cause holds the step's readable message, which GET /executions/{executionId} shows.",
+      "ErrorPath": "$.error.Error",
+      "CausePath": "$.error.Cause"
+    }
+  }
+}

@@ -3,4 +3,5 @@ pytest-cov==7.1.0
 boto3==1.45.5
 moto[dynamodb,stepfunctions]==5.2.7
 PyYAML==6.0.5
+cfn-lint==1.64.0
 -e .
