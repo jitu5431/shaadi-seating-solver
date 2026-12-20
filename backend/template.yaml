@@ -148,10 +148,10 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: shaadi-seed-event
-      Description: POST /events/{eventId}/seed loads the sample event into the guests, tables and rules tables.
+      Description: POST /events/{eventId}/seed loads the sample event and deletes the event's old plans.
       Handler: shaadi.api.seed_event
       Policies:
-        # Read to find items left from an earlier seed; write to replace them.
+        # Read to find items left from an earlier seed; write to replace or delete them.
         - DynamoDBReadPolicy:
             TableName: !Ref GuestsTable
         - DynamoDBWritePolicy:
@@ -164,6 +164,10 @@ Resources:
             TableName: !Ref RulesTable
         - DynamoDBWritePolicy:
             TableName: !Ref RulesTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref PlansTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref PlansTable
       Events:
         Seed:
           Type: HttpApi
