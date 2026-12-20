@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { isSessionId } from '../config';
+import type { Access } from '../types';
 
 const HINT_KEY = 'shaadi-solver:hint-dismissed';
 
@@ -56,14 +58,52 @@ export function LoadError({ message, apiUrl, onRetry }: { message: string; apiUr
   );
 }
 
-/** The event does not exist yet: offer to load the sample wedding under its name. */
-export function MissingEvent({ eventId, onLoadSample }: { eventId: string; onLoadSample(): void }) {
+/** The event does not exist (yet). Locally: offer to load the sample wedding under its name.
+ * On the public demo, where visitors cannot load it, offer a new demo copy instead. */
+export function MissingEvent({
+  eventId,
+  access = 'open',
+  onLoadSample,
+  onNewCopy,
+}: {
+  eventId: string;
+  access?: Access;
+  onLoadSample(): void;
+  onNewCopy(): void;
+}) {
+  if (access === 'sessions') {
+    return (
+      <div className="notice" role="status">
+        <h2>{isSessionId(eventId) ? 'This demo copy is no longer here' : `There is no event called “${eventId}”`}</h2>
+        <p>
+          Each visitor gets an own copy of the sample winter wedding (400 guests in 110 parties, 46 tables), which is deleted
+          7 days after it is made.
+        </p>
+        <button type="button" className="primary" onClick={onNewCopy}>
+          Start a new demo copy
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="notice" role="status">
       <h2>There is no event called “{eventId}” yet</h2>
       <p>Load the sample winter wedding (400 guests in 110 parties, 46 tables) under this name to try the solver.</p>
       <button type="button" className="primary" onClick={onLoadSample}>
         Load the sample guests
+      </button>
+    </div>
+  );
+}
+
+/** Making the visitor's own copy of the sample failed. */
+export function SessionError({ message, onRetry }: { message: string; onRetry(): void }) {
+  return (
+    <div className="notice notice-error" role="alert">
+      <h2>Your copy of the sample could not be made</h2>
+      <p>{message}</p>
+      <button type="button" className="primary" onClick={onRetry}>
+        Try again
       </button>
     </div>
   );

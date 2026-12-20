@@ -71,6 +71,16 @@ describe('RsvpForm requests', () => {
     expect(onSubmit).toHaveBeenCalledWith(request('rsvp').body);
   });
 
+  it('prepares a request the venue cannot meet, for the demo', async () => {
+    const { onSubmit, user } = setup();
+    await user.click(screen.getByRole('button', { name: 'Try an impossible request' }));
+    expect(nameInput()).toHaveValue('Wheelchair group');
+    expect(screen.getAllByRole('spinbutton')).toHaveLength(16);
+    expect(screen.getByText(/16 guests, 16 using a wheelchair/)).toBeInTheDocument();
+    await user.click(submit());
+    expect(onSubmit).toHaveBeenCalledWith({ party: 'Wheelchair group', size: 16, ages: Array(16).fill(40), wheelchair: 16 });
+  });
+
   it('lists the wheelchair users first, as the API expects', async () => {
     const { onSubmit, user } = setup();
     await user.type(nameInput(), '  Rao family  ');

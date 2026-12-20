@@ -1,25 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createApi, type Api } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createApi, errorMessage, type Api } from './api';
 import { isOriginalSample, SAMPLE_BENCHMARK, scoredWithDefaults } from './benchmark';
 import { buildComparison } from './comparison';
 import { ComparisonPanel } from './components/ComparisonPanel';
 import { EventHeader, EventSummary } from './components/EventHeader';
 import { FloorPlan, type PlanView, type Selection } from './components/FloorPlan';
 import { MetricsPanel, SolverDetails } from './components/MetricsPanel';
-import { FirstVisitHint, LoadError, MissingApi, MissingEvent } from './components/Notices';
+import { FirstVisitHint, LoadError, MissingApi, MissingEvent, SessionError } from './components/Notices';
 import { PrintChart } from './components/PrintChart';
 import { RsvpForm } from './components/RsvpForm';
 import { RuleBadges } from './components/RuleBadges';
 import { environmentLabel, RunStatus } from './components/RunStatus';
-import { API_URL, eventIdFromLocation } from './config';
+import { API_URL, eventIdFromLocation, eventLabel, isSessionId, rememberEvent } from './config';
 import { rsvpReasons } from './explain';
 import { ruleChecks, wheelchairSeats } from './plan';
+import type { Access } from './types';
 import { useSeating } from './useSeating';
 import { venueFor } from './venues';
 
 export interface AppProps {
   /** The API; by default the one at API_URL. Null when there is none (a build without VITE_API_URL). */
   api?: Api | null;
+  /** The event to show (tests). By default the page address chooses, or on the public demo
+   * the visitor's own copy. */
   eventId?: string;
   /** Poll every this many ms (tests); by default soon at first, then once a second. */
   pollMs?: number;
@@ -36,7 +39,7 @@ function scrollToId(id: string) {
   document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
 }
 
-export default function App({ api = defaultApi, eventId = eventIdFromLocation(), pollMs, maxWaitMs }: AppProps) {
+export default function App({ api = defaultApi, eventId, pollMs, maxWaitMs }: AppProps) {
   if (!api) {
     return (
       <>
@@ -47,11 +50,89 @@ export default function App({ api = defaultApi, eventId = eventIdFromLocation(),
       </>
     );
   }
-  return <Dashboard api={api} eventId={eventId} pollMs={pollMs} maxWaitMs={maxWaitMs} />;
+  return <EventChooser api={api} eventId={eventId} pollMs={pollMs} maxWaitMs={maxWaitMs} />;
 }
 
-function Dashboard({ api, eventId, pollMs, maxWaitMs }: { api: Api; eventId: string; pollMs?: number; maxWaitMs?: number }) {
+type Choice = { kind: 'choosing' } | { kind: 'chosen'; eventId: string; access: Access } | { kind: 'failed'; message: string };
+
+/**
+ * Which event the page shows: the one given (tests), else the page address's. On the public
+ * demo (GET /health says access "sessions") every visitor works on an own copy of the sample:
+ * the one in the address if it is a copy, else a new one from POST /sessions, whose id then
+ * goes into the address so the visitor can come back to it.
+ */
+function EventChooser({ api, eventId, pollMs, maxWaitMs }: { api: Api; eventId?: string; pollMs?: number; maxWaitMs?: number }) {
+  const [choice, setChoice] = useState<Choice>(eventId ? { kind: 'chosen', eventId, access: 'open' } : { kind: 'choosing' });
+  const asked = useRef(false);
+
+  const newCopy = useCallback(async () => {
+    setChoice({ kind: 'choosing' });
+    try {
+      const created = await api.createSession();
+      rememberEvent(created.eventId);
+      setChoice({ kind: 'chosen', eventId: created.eventId, access: 'sessions' });
+    } catch (error) {
+      setChoice({ kind: 'failed', message: errorMessage(error) });
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (eventId || asked.current) return; // once per page, even when React runs effects twice
+    asked.current = true;
+    void (async () => {
+      let access: Access = 'open';
+      try {
+        access = (await api.health()).access ?? 'open';
+      } catch {
+        // no answer: the dashboard reports that the API cannot be reached
+      }
+      const requested = eventIdFromLocation();
+      if (access === 'sessions' && !isSessionId(requested)) await newCopy();
+      else setChoice({ kind: 'chosen', eventId: requested, access });
+    })();
+  }, [api, eventId, newCopy]);
+
+  if (choice.kind === 'chosen') {
+    return (
+      <Dashboard
+        key={choice.eventId}
+        api={api}
+        eventId={choice.eventId}
+        access={choice.access}
+        onNewCopy={() => void newCopy()}
+        pollMs={pollMs}
+        maxWaitMs={maxWaitMs}
+      />
+    );
+  }
+  return (
+    <>
+      <EventHeader />
+      <main className="app-main">
+        {choice.kind === 'failed' ? (
+          <SessionError message={choice.message} onRetry={() => void newCopy()} />
+        ) : (
+          <p className="loading" role="status">
+            <span className="spinner" aria-hidden="true" /> Loading the event…
+          </p>
+        )}
+      </main>
+    </>
+  );
+}
+
+interface DashboardProps {
+  api: Api;
+  eventId: string;
+  access: Access;
+  onNewCopy(): void;
+  pollMs?: number;
+  maxWaitMs?: number;
+}
+
+function Dashboard({ api, eventId, access, onNewCopy, pollMs, maxWaitMs }: DashboardProps) {
   const s = useSeating(api, eventId, { pollMs, maxWaitMs });
+  const label = eventLabel(eventId);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [view, setView] = useState<PlanView>('after');
   const [affectedOnly, setAffectedOnly] = useState(false);
@@ -125,10 +206,12 @@ function Dashboard({ api, eventId, pollMs, maxWaitMs }: { api: Api; eventId: str
           </p>
         )}
         {s.status === 'error' && <LoadError message={s.loadError ?? ''} apiUrl={api.baseUrl} onRetry={s.reload} />}
-        {s.status === 'missing' && <MissingEvent eventId={eventId} onLoadSample={() => void s.loadSample()} />}
+        {s.status === 'missing' && (
+          <MissingEvent eventId={eventId} access={access} onLoadSample={() => void s.loadSample()} onNewCopy={onNewCopy} />
+        )}
 
         {ready && event && (
-          <EventSummary eventId={eventId} event={event} plan={plan} busy={s.busy} onGenerate={() => void s.generate()} onPrint={() => window.print()} />
+          <EventSummary eventId={label} event={event} plan={plan} busy={s.busy} onGenerate={() => void s.generate()} onPrint={() => window.print()} />
         )}
         {solveRun && runStatus(solveRun)}
 
@@ -195,7 +278,7 @@ function Dashboard({ api, eventId, pollMs, maxWaitMs }: { api: Api; eventId: str
             {plan && (
               <SolverDetails plan={plan} execution={s.planExecution} timing={s.planTiming} benchmark={benchmark} health={s.health} />
             )}
-            {plan && <PrintChart eventId={eventId} event={event} plan={plan} />}
+            {plan && <PrintChart eventId={label} event={event} plan={plan} />}
           </>
         )}
       </main>

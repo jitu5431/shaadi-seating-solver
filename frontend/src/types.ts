@@ -50,6 +50,18 @@ export interface SeedResult {
   replacedItems: number;
 }
 
+/** POST /sessions: a visitor's own copy of the sample, which expires at expiresAt. */
+export interface SessionResult {
+  eventId: string;
+  seeded: boolean;
+  counts: EventCounts;
+  expiresAt: string;
+}
+
+/** open: any event can be seeded and changed (local runs). sessions: the public demo, where
+ * each visitor works on an own copy and only the organiser can seed. */
+export type Access = 'open' | 'sessions';
+
 export type ExecutionStatus = 'RUNNING' | 'SUCCEEDED' | 'FAILED';
 
 export interface AttemptSummary {
@@ -122,6 +134,8 @@ export interface Health {
   store: string;
   /** "local" (worker processes on the API's machine) or "aws" (Step Functions). */
   workflow: string;
+  /** Which access rules apply; older servers do not say (then: open). */
+  access?: Access;
   time: string;
 }
 

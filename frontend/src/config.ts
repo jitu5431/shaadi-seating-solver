@@ -21,6 +21,23 @@ export function eventIdFromLocation(search: string = window.location.search): st
   return new URLSearchParams(search).get('event') || import.meta.env.VITE_EVENT_ID || 'demo';
 }
 
+/** A visitor's own copy of the sample on the public demo (POST /sessions): session- and 24 hex digits. */
+export function isSessionId(eventId: string): boolean {
+  return /^session-[0-9a-f]{24}$/.test(eventId);
+}
+
+/** How the page names an event: a demo copy's long random id means nothing to a visitor. */
+export function eventLabel(eventId: string): string {
+  return isSessionId(eventId) ? 'your demo copy' : eventId;
+}
+
+/** Put the event in the page address without reloading, so the visitor can come back to it. */
+export function rememberEvent(eventId: string): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('event', eventId);
+  window.history.replaceState(window.history.state, '', url);
+}
+
 /** A number setting within the API's range, or the default when it is unset or out of range. */
 export function numberSetting(raw: string | undefined, fallback: number, min: number, max: number, whole = true): number {
   if (raw === undefined || raw.trim() === '') return fallback;

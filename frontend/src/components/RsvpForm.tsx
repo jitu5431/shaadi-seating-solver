@@ -28,7 +28,12 @@ interface Props {
   onSubmit(request: RsvpRequest): Promise<boolean>;
 }
 
-const EXAMPLE = {
+interface Example {
+  party: string;
+  guests: { age: string; wheelchair: boolean }[];
+}
+
+const EXAMPLE: Example = {
   party: 'Sharma family',
   guests: [
     { age: '72', wheelchair: true },
@@ -37,6 +42,14 @@ const EXAMPLE = {
     { age: '12', wheelchair: false },
     { age: '9', wheelchair: false },
   ],
+};
+
+// A request the venue cannot meet, to show how the page explains it: 16 more wheelchair users
+// need 32 seat-equivalents at accessible tables, more than the sample's 5 accessible tables
+// have left. The server refuses it and keeps the plan.
+const IMPOSSIBLE: Example = {
+  party: 'Wheelchair group',
+  guests: Array.from({ length: 16 }, () => ({ age: '40', wheelchair: true })),
 };
 
 function checkAge(value: string): string | null {
@@ -69,9 +82,9 @@ export function RsvpForm({ blockedReason, lockedReason = null, busy, perWheelcha
     }
   }
 
-  function fillExample() {
-    setParty(EXAMPLE.party);
-    setRows(EXAMPLE.guests.map((g) => newRow(g.age, g.wheelchair)));
+  function fill(example: Example) {
+    setParty(example.party);
+    setRows(example.guests.map((g) => newRow(g.age, g.wheelchair)));
     setErrors({ ages: {} });
   }
 
@@ -243,8 +256,11 @@ export function RsvpForm({ blockedReason, lockedReason = null, busy, perWheelcha
             <button type="submit" className="primary" disabled={busy || lockedReason !== null}>
               Add late RSVP
             </button>
-            <button type="button" className="secondary" onClick={fillExample}>
+            <button type="button" className="secondary" onClick={() => fill(EXAMPLE)}>
               Use an example
+            </button>
+            <button type="button" className="quiet" onClick={() => fill(IMPOSSIBLE)}>
+              Try an impossible request
             </button>
           </div>
         </fieldset>
