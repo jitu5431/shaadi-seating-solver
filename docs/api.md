@@ -6,20 +6,21 @@ This is the contract the frontend follows. Every example below is a real request
 
 | Where | Base URL |
 |---|---|
-| Local dev server | `http://localhost:8787`. Start it with `backend/.venv/bin/python scripts/dev_server.py --seed demo`. |
+| Local dev server | `http://localhost:8787`. Start it with `backend/.venv/bin/python scripts/dev_server.py --seed demo`. Data in memory. |
+| SAM CLI + DynamoDB Local | `http://127.0.0.1:3000`. Start it with `scripts/local_aws_up.sh` and `scripts/sam_local_api.sh` (see `docs/DEMO_CHECKLIST.md`). The Lambda handlers run in containers, with the data in DynamoDB Local. |
 | AWS | The `ApiUrl` output of the `shaadi-seating-solver` stack, e.g. `https://abc123.execute-api.ap-south-1.amazonaws.com`. Not deployed yet: see `docs/AWS_HANDOFF.md`. |
 
 ## Conventions
 
 - **JSON in, JSON out.** Send `Content-Type: application/json` with a body. Responses are always JSON.
-- **CORS.** Every response allows any origin (`Access-Control-Allow-Origin: *`) for `GET`, `POST` and `OPTIONS` with the `content-type` header. Set `CORS_ALLOW_ORIGIN` to allow only the frontend's origin.
+- **CORS.** `CORS_ALLOW_ORIGIN` is `*` (the dev server's default) or a comma-separated list of exact origins. A request from a listed origin gets that origin back in `Access-Control-Allow-Origin` (with `Vary: Origin`), for `GET`, `POST` and `OPTIONS` with the `content-type` header; a request from any other origin gets no CORS headers, so a browser keeps the answer from the page. `sam local` allows the local frontend's origins (`backend/env.local.json`). On AWS, API Gateway answers CORS itself and allows only the stack's `AllowedOrigin` parameter, the web app's URL, never `*`. CORS protects browsers' users; it is not authentication.
 - **Event ids** (`{eventId}`) are 1 to 64 letters, digits, `-` or `_`.
 - **Field names.** Fields the API adds are camelCase (`eventId`, `parentVersion`). The solver's own structures (`metrics`, `diff`, guests, tables and rules) keep their snake_case keys.
 - **Times** are ISO 8601 in UTC, e.g. `2026-12-19T17:48:12Z`.
 - **Seat-equivalents.** A wheelchair user takes 2 seat-equivalents at a table. Seat counts, loads and occupancy all count seat-equivalents.
 - **Plan versions** count 1, 2, 3, ... per event. A solve saves the next version, and a late RSVP saves the version after the plan it built on. Seeding an event again deletes its plans.
 - **Unknown fields are refused** with a 400, so a typo never passes silently.
-- **Bodies** may be at most 16 KB.
+- **Bodies** may be at most 16 KB, and must be standard JSON: a field given twice, `NaN` or `Infinity` is refused with a 400.
 
 ### Long-running work: solve and RSVP
 
@@ -29,9 +30,11 @@ This is the contract the frontend follows. Every example below is a real request
 |---|---|
 | `RUNNING` | Still working. `result` and `error` are `null`. |
 | `SUCCEEDED` | Done. `result` says which plan version was saved. Fetch it with `GET /events/{eventId}/plans/latest`. |
-| `FAILED` | Nothing was saved, and the previous plan is unchanged. `error` is a sentence for the organiser that says why. |
+| `FAILED` | `error` is a sentence for the organiser that says why, and what happened to the data. Usually nothing was saved and the previous plan is unchanged. Only a failure while saving leaves that unknown, and then `error` says so: reload the latest plan to check before trying again. |
 
-Each run makes several independent, seeded **attempts** in parallel and keeps the best. On this machine the attempts run in worker processes. On AWS, Step Functions will run them in a Map state (not built yet).
+Each run makes several independent, seeded **attempts** in parallel and keeps the best. On this machine the attempts run in worker processes. On AWS, the state machines in `backend/statemachines/` run them in a Map state (checked locally; not deployed yet).
+
+A run that ends `FAILED` because the event cannot be seated says why (`The event cannot be seated without breaking a hard rule: ...`). The solver's time limit never causes that: a run that is out of time keeps the best valid plan it has.
 
 ### Errors
 
@@ -43,17 +46,37 @@ Every error has the same shape:
 
 | HTTP status | `code` | When |
 |---|---|---|
-| 400 | `invalid_request` | A malformed id, a body that is not a JSON object, an unknown field, or a value out of range. |
+| 400 | `invalid_request` | A malformed id, a body that is not a JSON object, a field given twice, an unknown field, or a value out of range. |
+| 403 | `forbidden` | Only on the public demo (`access: sessions`, below): seeding without the organiser's IAM credentials, or a solve or RSVP on an event that is not the visitor's own copy. |
 | 404 | `not_found` | No such event, plan version, execution or route. |
 | 409 | `conflict` | The request needs something that is not there yet, e.g. an RSVP before the first plan. |
 | 413 | `payload_too_large` | The body is over 16 KB. |
-| 500 | `internal_error` | A bug. The message says so; the details are only in the server logs. |
+| 429 | `rate_limited` | Too many requests: wait `Retry-After` seconds. The local dev server answers this. On AWS, API Gateway's throttling answers before the API does, with its own body: `{"message": "Too Many Requests"}`. |
+| 500 | `internal_error` | A bug, or a database or workflow error that a retry will not fix. The message never carries the details (no stack traces, file paths or exception text); they are only in the server logs. |
+| 503 | `service_unavailable` | DynamoDB or Step Functions was busy or could not be reached: try again after `Retry-After` seconds. For a solve or an RSVP the message says that it is not known whether the run started, so check the latest plan before trying again. |
+
+Every request writes one JSON log line: route, status, duration, ids and error code. Request bodies, names, ages and wheelchair use are never logged.
+
+### Throttling
+
+On AWS, API Gateway allows 1 request a second, in bursts of up to 2, on each route that writes (`POST /sessions`, seed, solve and RSVP), and 20 a second, in bursts of 40, on every other route. These limits are for all callers together. The dev server applies the same numbers to each client, except that polling (`GET /executions/{executionId}`) is never throttled; `--write-limit` and `--read-limit` change them. `sam local` does not throttle. Throttling only limits how fast anyone can call the API: it is not authentication.
+
+### Access: the public demo
+
+`GET /health` says which rules apply in its `access` field (the `DEMO_ACCESS` setting):
+
+| `access` | Where | Rules |
+|---|---|---|
+| `open` | The dev server, `sam local`, the tests | Any event can be seeded, solved and given late RSVPs. |
+| `sessions` | The AWS stack (`backend/template.yaml`) | Each visitor works on an own copy of the sample from `POST /sessions`, under an unguessable id (`session-` and 24 hex digits) that works like a private link. Solves and RSVPs work only on such copies; every other event is read-only (403). Seeding is for the organiser only: API Gateway lets through only requests signed with IAM credentials, and the handler checks again. |
+
+A copy's data expires 7 days after it was written (`expiresAt`): DynamoDB's TTL deletes expired items, usually within a few days of that.
 
 ---
 
 ## GET /health
 
-Shows that the API is up and which adapters it uses (`store`: `memory` or `dynamodb`; `workflow`: `local` or `aws`). It reads nothing from storage.
+Shows that the API is up, which adapters it uses (`store`: `memory` or `dynamodb`; `workflow`: `local` or `aws`) and which access rules apply (`access`: `open` or `sessions`, see above). It reads nothing from storage.
 
 <!-- example: health request -->
 ```http
@@ -67,13 +90,57 @@ GET /health
   "service": "shaadi-seating-solver",
   "store": "memory",
   "workflow": "local",
+  "access": "open",
   "time": "2026-12-19T18:23:54Z"
+}
+```
+
+## POST /sessions
+
+Makes a new copy of the sample event for one visitor, the same 400 guests, 110 parties and 46 tables that seeding loads, under a new unguessable id, and answers `201`. On the public demo the web app calls it when it opens without a copy of its own, and puts the id in its address (`?event=session-...`), so the visitor can come back to the same copy. The copy's data expires at `expiresAt`, 7 days later. The request takes no body.
+
+<!-- example: session request -->
+```http
+POST /sessions
+```
+
+<!-- example: session response 201 -->
+```json
+{
+  "eventId": "session-3f9c2a7d41e8b06c5d2e9a14",
+  "seeded": true,
+  "counts": {
+    "guests": 400,
+    "parties": 110,
+    "tables": 46,
+    "rules": 1,
+    "seatsNeeded": 410,
+    "seats": 460
+  },
+  "expiresAt": "2026-12-26T18:23:54Z"
+}
+```
+
+The copy is an ordinary event: read it, solve it and send late RSVPs to it with the routes below.
+
+<!-- example: session-event request -->
+```http
+GET /events/session-3f9c2a7d41e8b06c5d2e9a14/plans/latest
+```
+
+<!-- example: session-event response 404 -->
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "No plan has been saved for event 'session-3f9c2a7d41e8b06c5d2e9a14' yet."
+  }
 }
 ```
 
 ## POST /events/{eventId}/seed
 
-Loads the sample event (400 guests in 110 parties, 46 tables) under `eventId`. This replaces the event's guests, tables and rules, and deletes its plans. `replacedItems` counts what was deleted. The request takes no body.
+Loads the sample event (400 guests in 110 parties, 46 tables) under `eventId`. This replaces the event's guests, tables and rules, and deletes its plans. `replacedItems` counts what was deleted. The request takes no body. On the public demo (`access: sessions`) only the organiser can seed, with a request signed with IAM credentials; visitors get their own copy from `POST /sessions` instead.
 
 <!-- example: seed request -->
 ```http
@@ -375,7 +442,7 @@ Seats a late party in the latest plan, moving as few already-seated guests as po
 
 | Field | Default | Range | Meaning |
 |---|---|---|---|
-| `party` | required | 1 to 80 characters | The party's name. |
+| `party` | required | 1 to 80 characters | The party's name, without control characters or line breaks. |
 | `size` | required | 1 to 20 | Number of guests. |
 | `ages` | everyone 35 | `size` whole numbers, 0 to 120 | One age per guest, in order. 70 or more is an elder. |
 | `wheelchair` | 0 | 0 to `size` | How many guests use a wheelchair: the first ones listed. |
@@ -727,3 +794,49 @@ GET /executions/solve-f77d387c3154420cacffdf48924a5c75
   "error": "The event cannot be seated without breaking a hard rule: Not enough seats: 410 seat-equivalents are needed for 400 guests, 10 wheelchair users counting as 2, but the tables hold only 100 seats (10 tables). Add at least 310 seats."
 }
 ```
+
+On the public demo (`access: sessions`), seeding without IAM credentials:
+
+<!-- example: seed-forbidden request access=sessions -->
+```http
+POST /events/demo/seed
+```
+
+<!-- example: seed-forbidden response 403 -->
+```json
+{
+  "error": {
+    "code": "forbidden",
+    "message": "Only the organiser can load the sample into an event on this demo: it needs their AWS credentials. Start your own copy of the sample with POST /sessions instead."
+  }
+}
+```
+
+and a solve on an event that is not the visitor's own copy:
+
+<!-- example: solve-forbidden request access=sessions -->
+```http
+POST /events/demo/solve
+```
+
+<!-- example: solve-forbidden response 403 -->
+```json
+{
+  "error": {
+    "code": "forbidden",
+    "message": "Event 'demo' is read-only on this public demo. Start your own copy of the sample with POST /sessions and try it there."
+  }
+}
+```
+
+A 503 when DynamoDB or Step Functions is busy or unreachable carries a `Retry-After` header, for example on a solve:
+
+```json
+{
+  "error": {
+    "code": "service_unavailable",
+    "message": "The database or the workflow service is busy or could not be reached, so it is not known whether the solve started. Check the latest plan in a moment before you try again."
+  }
+}
+```
+

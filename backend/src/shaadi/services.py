@@ -2,7 +2,9 @@
 
     STORE_BACKEND     memory | dynamodb    default: dynamodb inside AWS Lambda, memory elsewhere
     WORKFLOW_BACKEND  local | aws          default: local
-    CORS_ALLOW_ORIGIN                      default: *
+    DEMO_ACCESS       open | sessions      default: open (see api.py). The template sets sessions.
+    CORS_ALLOW_ORIGIN                      default: *. Or a comma-separated list of exact origins,
+                                           e.g. https://main.d1234.amplifyapp.com
 
 DynamoDB settings (table names, AWS_ENDPOINT_URL) are in dynamo_store.py, and the
 Step Functions settings (state machine ARNs) in sfn_runner.py.
@@ -23,6 +25,10 @@ class Services:
     runner: WorkflowRunner
     store_backend: str = "memory"
     cors_origin: str = "*"
+    access: str = "open"
+
+
+ACCESS_MODES = ("open", "sessions")
 
 
 def store_from_env(env: Mapping[str, str] | None = None) -> tuple[str, Store]:
@@ -61,7 +67,13 @@ def from_env(env: Mapping[str, str] | None = None) -> Services:
     else:
         raise ValueError(f"WORKFLOW_BACKEND must be local or aws, not {workflow_backend!r}.")
 
-    return Services(store, runner, store_backend=store_backend, cors_origin=env.get("CORS_ALLOW_ORIGIN") or "*")
+    access = (env.get("DEMO_ACCESS") or "open").lower()
+    if access not in ACCESS_MODES:
+        raise ValueError(f"DEMO_ACCESS must be open or sessions, not {access!r}.")
+
+    return Services(
+        store, runner, store_backend=store_backend, cors_origin=env.get("CORS_ALLOW_ORIGIN") or "*", access=access
+    )
 
 
 _current: Services | None = None

@@ -13,7 +13,8 @@ A few values must match exactly too, such as status, kind and error code. Execut
 ids in later requests are swapped for the ones this run produced.
 
 Setups: seed:ID loads the sample event as ID; small-hall:ID stores the sample with
-only 10 tables (too few seats) as ID.
+only 10 tables (too few seats) as ID. access=sessions runs one example with the public
+demo's access rules. A demo session's id (POST /sessions) is swapped like an execution id.
 """
 
 import json
@@ -51,7 +52,14 @@ def examples() -> list[dict[str, Any]]:
     for m in MARKER.finditer(DOCS.read_text(encoding="utf-8")):
         if m["part"] == "request":
             assert m["name"] not in open_requests, f"two requests named {m['name']}"
-            open_requests[m["name"]] = {"name": m["name"], "request": m["text"], "setup": m["extra"] or ""}
+            options = dict(token.split("=", 1) for token in (m["extra"] or "").split())
+            open_requests[m["name"]] = {
+                "name": m["name"],
+                "request": m["text"],
+                "setup": options.pop("setup", ""),
+                "access": options.pop("access", "open"),
+            }
+            assert not options, f"{m['name']}: unknown options {options}"
         else:
             example = open_requests.pop(m["name"])
             example["status"] = int(m["extra"])
@@ -112,7 +120,7 @@ def assert_same_shape(doc: Any, actual: Any, path: str = "$") -> None:
 def setup(store: InMemoryStore, spec: str) -> None:
     if not spec:
         return
-    kind, _, event_id = spec.removeprefix("setup=").partition(":")
+    kind, _, event_id = spec.partition(":")
     event = api.sample_event()
     if kind == "small-hall":
         event.tables = event.tables[:10]
@@ -125,8 +133,9 @@ def setup(store: InMemoryStore, spec: str) -> None:
 def session():
     store = InMemoryStore()
     runner = LocalWorkflowRunner(store, processes=0, background=False, iterations_per_second=5_000)
-    services.use(Services(store, runner))
-    yield store
+    svc = Services(store, runner)
+    services.use(svc)
+    yield svc
     services.use(None)
 
 
@@ -142,13 +151,14 @@ def test_the_docs_have_examples_for_every_route():
 
 def test_the_docs_show_every_error_code_the_examples_need():
     codes = {e["response"]["error"]["code"] for e in examples() if "error" in e["response"] and len(e["response"]) == 1}
-    assert {"invalid_request", "not_found", "conflict"} <= codes
+    assert {"invalid_request", "forbidden", "not_found", "conflict"} <= codes
 
 
 def test_every_example_matches_the_handlers(session):
     ids: dict[str, str] = {}
     for example in examples():
-        setup(session, example["setup"])
+        setup(session.store, example["setup"])
+        session.access = example["access"]
         text = example["request"]
         for documented, real in ids.items():
             text = text.replace(documented, real)
@@ -156,8 +166,14 @@ def test_every_example_matches_the_handlers(session):
         response = api.route(dev_server.build_event(method, target, headers, body), None)
         actual = json.loads(response["body"])
         assert response["statusCode"] == example["status"], f"{example['name']}: {actual}"
+        documented_event = example["response"].get("eventId")
+        if isinstance(documented_event, str) and documented_event.startswith("session-"):
+            ids.setdefault(documented_event, actual["eventId"])
+        documented_response = example["response"]
+        for documented, real in ids.items():
+            documented_response = json.loads(json.dumps(documented_response).replace(documented, real))
         try:
-            assert_same_shape(example["response"], actual)
+            assert_same_shape(documented_response, actual)
         except AssertionError as exc:
             raise AssertionError(f"example {example['name']!r}: {exc}") from None
         documented_id = example["response"].get("executionId")

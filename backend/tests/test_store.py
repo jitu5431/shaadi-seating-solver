@@ -291,8 +291,8 @@ def test_dynamo_tables_match_template_yaml():
         ]
         types = {d["AttributeName"]: d["AttributeType"] for d in props["AttributeDefinitions"]}
         assert types == {partition: "S", sort: sort_type}
-        if env == "ATTEMPTS_TABLE":
-            assert props["TimeToLiveSpecification"] == {"AttributeName": TTL_ATTRIBUTE, "Enabled": True}
+        # Every table: attempts and executions expire after 7 days, a demo session's items after its TTL.
+        assert props["TimeToLiveSpecification"] == {"AttributeName": TTL_ATTRIBUTE, "Enabled": True}
 
 
 def test_table_names_and_endpoint_come_from_the_environment(monkeypatch):

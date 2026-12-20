@@ -5,6 +5,16 @@ Description: >-
   functions and two Step Functions state machines (solve and late-RSVP repair).
   Deployed as the stack shaadi-seating-solver in ap-south-1 (Mumbai).
 
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: http://localhost:5173
+    AllowedPattern: "^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+    ConstraintDescription: one exact origin, such as https://main.d1234abcd.amplifyapp.com (never *)
+    Description: >-
+      The web app's origin: the only one CORS lets call the API from a browser. Deploy with
+      the Amplify app's URL (docs/AWS_HANDOFF.md); the default only suits a local frontend.
+
 Globals:
   Function:
     Runtime: python3.12
@@ -23,9 +33,26 @@ Globals:
         # Empty on AWS, so boto3 uses DynamoDB itself. sam local points it at DynamoDB
         # Local (backend/env.local.json, used by scripts/sam_local_api.sh).
         AWS_ENDPOINT_URL_DYNAMODB: ""
+        # The public demo: visitors work on their own copies (POST /sessions), seeding needs
+        # IAM, and shared events are read-only (shaadi/api.py). env.local.json sets open.
+        DEMO_ACCESS: sessions
+        CORS_ALLOW_ORIGIN: !Ref AllowedOrigin
+    # One log group for every function, kept 7 days. The functions write JSON lines (shaadi/logs.py).
+    LoggingConfig:
+      LogGroup: !Ref FunctionLogs
 
 Resources:
+  FunctionLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /shaadi-seating-solver/functions
+      RetentionInDays: 7
+
   # ---- DynamoDB, on-demand. sam delete removes the tables and their data. ----
+  # Every table has TTL on expiresAt: attempts and executions expire after 7 days, and so
+  # does each demo session's copy of the sample (its guests, tables, rules and plans).
 
   GuestsTable:
     Type: AWS::DynamoDB::Table
@@ -44,6 +71,9 @@ Resources:
           KeyType: HASH
         - AttributeName: guestId
           KeyType: RANGE
+      TimeToLiveSpecification: # a demo session's items expire; other events' items have no expiresAt
+        AttributeName: expiresAt
+        Enabled: true
 
   TablesTable:
     Type: AWS::DynamoDB::Table
@@ -62,6 +92,9 @@ Resources:
           KeyType: HASH
         - AttributeName: tableId
           KeyType: RANGE
+      TimeToLiveSpecification: # a demo session's items expire; other events' items have no expiresAt
+        AttributeName: expiresAt
+        Enabled: true
 
   RulesTable:
     Type: AWS::DynamoDB::Table
@@ -80,6 +113,9 @@ Resources:
           KeyType: HASH
         - AttributeName: ruleId
           KeyType: RANGE
+      TimeToLiveSpecification: # a demo session's items expire; other events' items have no expiresAt
+        AttributeName: expiresAt
+        Enabled: true
 
   PlansTable:
     Type: AWS::DynamoDB::Table
@@ -98,6 +134,9 @@ Resources:
           KeyType: HASH
         - AttributeName: version
           KeyType: RANGE
+      TimeToLiveSpecification: # a demo session's items expire; other events' items have no expiresAt
+        AttributeName: expiresAt
+        Enabled: true
 
   AttemptsTable:
     Type: AWS::DynamoDB::Table
@@ -126,9 +165,13 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       Description: Shaadi Seating Solver API
+      # Lets a route require a request signed with IAM credentials (the seed route).
+      Auth:
+        EnableIamAuthorizer: true
+      # Only the web app's own origin, never "*": the API takes writes.
       CorsConfiguration:
         AllowOrigins:
-          - "*"
+          - !Ref AllowedOrigin
         AllowMethods:
           - GET
           - POST
@@ -141,8 +184,11 @@ Resources:
         ThrottlingRateLimit: 20
         ThrottlingBurstLimit: 40
       RouteSettings:
-        # Seeding writes about 450 items, so it gets a much lower limit.
+        # Seeding and a new demo copy each write about 450 items, so they get a much lower limit.
         "POST /events/{eventId}/seed":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 2
+        "POST /sessions":
           ThrottlingRateLimit: 1
           ThrottlingBurstLimit: 2
         # Each solve or RSVP starts a state machine execution and its Lambda attempts.
@@ -159,7 +205,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: shaadi-seed-event
-      Description: POST /events/{eventId}/seed loads the sample event and deletes the event's old plans.
+      Description: POST /events/{eventId}/seed loads the sample event and deletes the event's old plans. Organiser only (IAM).
       Handler: shaadi.api.seed_event
       Policies:
         # Read to find items left from an earlier seed; write to replace or delete them.
@@ -186,6 +232,43 @@ Resources:
             ApiId: !Ref HttpApi
             Method: POST
             Path: /events/{eventId}/seed
+            # Only requests signed with the organiser's IAM credentials reach the function.
+            Auth:
+              Authorizer: AWS_IAM
+
+  CreateSessionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-create-session
+      Description: POST /sessions copies the sample event for one visitor, under a new unguessable id that expires after 7 days.
+      Handler: shaadi.api.create_session
+      Policies:
+        - Statement:
+            # replace_event first looks for items under the new id (there are none), then writes the copy.
+            - Sid: LookForOldItems
+              Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+                - !GetAtt PlansTable.Arn
+            - Sid: WriteTheCopy
+              Effect: Allow
+              Action:
+                - dynamodb:BatchWriteItem
+                - dynamodb:PutItem
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+      Events:
+        CreateSession:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /sessions
 
   GetEventFunction:
     Type: AWS::Serverless::Function

@@ -40,7 +40,8 @@ def test_every_api_route_is_matched_with_its_path_parameters():
     assert dev_server.match_route("GET", "/events/a%20b") == ("GET /events/{eventId}", {"eventId": "a b"})
     assert dev_server.match_route("DELETE", "/events/demo") is None
     assert dev_server.match_route("GET", "/events/demo/extra/bits") is None
-    assert len(dev_server.ROUTES) == 8
+    assert dev_server.match_route("POST", "/sessions") == ("POST /sessions", {})
+    assert len(dev_server.ROUTES) == 9
 
 
 def test_requests_become_api_gateway_v2_events():

@@ -23,9 +23,19 @@ PACKAGED_SAMPLE = ROOT / "backend" / "src" / "shaadi" / "data" / "sample_event.j
 FIXTURES = Path(__file__).parent / "fixtures" / "events"
 
 
-def fixture(name: str, *, path: dict | None = None, query: dict | None = None, body: Any = ..., raw_body: str | None = None) -> dict:
-    """A fixture event, with path parameters, query parameters or the body changed."""
+def fixture(
+    name: str,
+    *,
+    path: dict | None = None,
+    query: dict | None = None,
+    body: Any = ...,
+    raw_body: str | None = None,
+    headers: dict | None = None,
+) -> dict:
+    """A fixture event, with path parameters, query parameters, headers or the body changed."""
     event = json.loads((FIXTURES / f"{name}.json").read_text())
+    if headers is not None:
+        event["headers"] = {**event.get("headers", {}), **headers}
     if path is not None:
         event["pathParameters"] = {**event.get("pathParameters", {}), **path}
     if query is not None:
@@ -309,11 +319,11 @@ def test_rsvp_defaults(svc, stub):
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"party": None}, "party is required: the party's name, 1 to 80 characters."),
-        ({"party": "   "}, "party is required: the party's name, 1 to 80 characters."),
-        ({"party": "x" * 81}, "party is required: the party's name, 1 to 80 characters."),
-        ({"party": "Sharma\nfamily"}, "party is required: the party's name, 1 to 80 characters."),
-        ({"party": 5}, "party is required: the party's name, 1 to 80 characters."),
+        ({"party": None}, "party is required: the party's name, 1 to 80 characters, without control characters or line breaks."),
+        ({"party": "   "}, "party is required: the party's name, 1 to 80 characters, without control characters or line breaks."),
+        ({"party": "x" * 81}, "party is required: the party's name, 1 to 80 characters, without control characters or line breaks."),
+        ({"party": "Sharma\nfamily"}, "party is required: the party's name, 1 to 80 characters, without control characters or line breaks."),
+        ({"party": 5}, "party is required: the party's name, 1 to 80 characters, without control characters or line breaks."),
         ({"size": None}, "size is required: a whole number from 1 to 20."),
         ({"size": 0}, "size must be a whole number from 1 to 20."),
         ({"size": 21}, "size must be a whole number from 1 to 20."),
@@ -415,6 +425,22 @@ def test_a_misconfigured_server_answers_500(monkeypatch, caplog):
 
 def test_cors_origin_comes_from_the_services(svc):
     svc.cors_origin = "https://main.d1234.amplifyapp.com"
-    response = api.route(fixture("health"), None)
+    response = api.route(fixture("health", headers={"origin": "https://main.d1234.amplifyapp.com"}), None)
     assert response["headers"]["access-control-allow-origin"] == "https://main.d1234.amplifyapp.com"
     assert response["headers"]["access-control-allow-methods"] == "GET,POST,OPTIONS"
+    assert response["headers"]["vary"] == "origin"
+
+
+def test_cors_lets_only_the_listed_origins_in(svc):
+    svc.cors_origin = "http://localhost:5173, http://127.0.0.1:5173"
+    for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        response = api.route(fixture("health", headers={"origin": origin}), None)
+        assert response["headers"]["access-control-allow-origin"] == origin
+    # Any other site gets no CORS headers, so a browser keeps the answer from it.
+    response = api.route(fixture("health", headers={"origin": "https://evil.example"}), None)
+    assert "access-control-allow-origin" not in response["headers"]
+    assert response["statusCode"] == 200  # (CORS is the browser's rule, not authentication)
+    # Without an Origin header (curl, sam local invoke) the first listed origin is named.
+    assert api.allowed_origin(svc.cors_origin, None) == "http://localhost:5173"
+    assert api.allowed_origin("*", "https://anywhere.example") == "*"
+    assert api.allowed_origin("", "https://anywhere.example") == "*"
