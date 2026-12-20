@@ -547,7 +547,7 @@ def start_solve(req: Request, svc: Services) -> tuple[int, Any]:
     """POST /events/{eventId}/solve: start seating the event. Answers 202 with the execution to poll."""
     event_id = _event_id(req)
     _writable(svc, event_id)
-    body = _body(req, ("attempts", "seconds", "seed", "keepGroups"))
+    body = _body(req, ("attempts", "seconds", "seed", "keepGroups", "allowStanding"))
     options = {
         "attempts": _int(body, "attempts", 4, 1, MAX_ATTEMPTS),
         "seconds": _number(body, "seconds", 5, 0, MAX_SECONDS),
@@ -557,6 +557,11 @@ def start_solve(req: Request, svc: Services) -> tuple[int, Any]:
         raise _invalid("keepGroups must be true or false.")
     if body.get("keepGroups"):
         options["keepGroups"] = True
+    # Too few seats: seat people by priority and let the rest stand, instead of failing.
+    if not isinstance(body.get("allowStanding", False), bool):
+        raise _invalid("allowStanding must be true or false.")
+    if body.get("allowStanding"):
+        options["allowStanding"] = True
     _require_event(svc, event_id)
     return 202, svc.runner.start_solve(event_id, options)
 

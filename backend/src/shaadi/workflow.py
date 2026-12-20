@@ -50,6 +50,7 @@ from .ports import ConflictError, Item, Store, attempt_id, attempt_number, now_i
 from .repair import make_diff, make_party, repair
 from .solver import Plan, solve
 from .validation import check_feasibility
+from .desk import choose_standing, seated_part
 
 # Metrics kept in each attempt's summary in the execution result.
 SUMMARY_METRICS = (
@@ -232,17 +233,29 @@ def prepare_solve(
     """Load the event, check it can be seated at all, and plan the attempts."""
     event = _load_event(store, event_id)
     report = check_feasibility(event)
+    standing: list[str] = []
+    if not report.ok and options.get("allowStanding"):
+        # Too few seats: seat whoever comes first by priority; the rest stand (desk.choose_standing).
+        standing = choose_standing(event)
+        seated = seated_part(event, standing)
+        if seated.guests:
+            report = check_feasibility(seated)
     if not report.ok:
         raise WorkflowError(
             "The event cannot be seated without breaking a hard rule: " + " ".join(report.errors), "infeasible"
         )
-    return event, attempt_specs(options, iterations_per_second)
+    specs = attempt_specs(options, iterations_per_second)
+    if standing:
+        for spec in specs:
+            spec["standing"] = standing
+    return event, specs
 
 
 def solve_attempt(event_data: Mapping[str, Any], spec: Mapping[str, Any]) -> Item:
     """One seeded solver run. Pure: the event comes in as Event.to_dict() data."""
+    standing = list(spec.get("standing") or [])
     plan = solve(
-        Event.from_dict(event_data),
+        seated_part(Event.from_dict(event_data), standing),
         seed=spec["seed"],
         time_budget_s=spec["seconds"],
         iterations=spec.get("iterations"),
@@ -256,6 +269,7 @@ def solve_attempt(event_data: Mapping[str, Any], spec: Mapping[str, Any]) -> Ite
         "metrics": plan.metrics,
         "reasons": plan.reasons,
         "assignments": plan.assignments,
+        "standing": standing,
     }
 
 
@@ -264,7 +278,8 @@ def save_solve(
 ) -> Item:
     """Check the winning plan against the event as stored now, save it as the next
     version, and return the execution's result."""
-    event = _load_event(store, event_id)
+    standing = list(best.get("standing") or [])
+    event = seated_part(_load_event(store, event_id), standing)
     problems = verify_plan(event, best["assignments"])
     if problems:
         raise WorkflowError(
@@ -286,6 +301,7 @@ def save_solve(
         "metrics": best["metrics"],
         "reasons": best["reasons"],
         "assignments": best["assignments"],
+        "standing": standing,
     }
     latest = store.latest_plan(event_id)
     if latest is not None and latest.get("executionId") == execution_id:
@@ -296,6 +312,7 @@ def save_solve(
     return {
         "version": version,
         "score": best["score"],
+        "standing": len(standing),
         "bestAttempt": best["attempt"],
         "attempts": [summary(a) for a in attempts],
     }
