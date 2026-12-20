@@ -10,6 +10,9 @@ from moto import mock_aws
 from shaadi.ports import EXECUTION_ID
 from shaadi.sfn_runner import StepFunctionsRunner, error_text, execution_arn
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 ROLE = "arn:aws:iam::123456789012:role/shaadi-workflows"
 PASS = json.dumps({"StartAt": "Done", "States": {"Done": {"Type": "Pass", "End": True}}})
 OPTIONS = {"attempts": 4, "seconds": 5, "seed": 1}

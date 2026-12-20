@@ -31,6 +31,12 @@ shaadi = ["data/*.json"]
 testpaths = ["tests"]
 # src/ holds the shaadi package; ../scripts holds the sample-event generator.
 pythonpath = ["src", "../scripts"]
+# Unit tests: pytest -m "not integration". Integration tests: pytest -m integration.
+# scripts/test_all.sh runs both, with coverage.
+markers = [
+    "integration: uses a store (in memory, or DynamoDB on moto), the workflow runners, AWS mocks or HTTP",
+]
+addopts = "--strict-markers"
 
 [tool.coverage.run]
 # sys.monitoring (Python 3.12+) measures the solver's hot loops far faster than the

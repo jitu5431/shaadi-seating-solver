@@ -14,6 +14,9 @@ from shaadi.memory_store import InMemoryStore
 from shaadi.models import Event, load_event
 from shaadi.services import Services
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "data" / "sample_event.json"
 PACKAGED_SAMPLE = ROOT / "backend" / "src" / "shaadi" / "data" / "sample_event.json"

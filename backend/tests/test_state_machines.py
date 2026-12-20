@@ -25,6 +25,9 @@ from shaadi.ports import new_execution_id
 from shaadi.services import Services
 from shaadi.sfn_runner import error_text
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 BACKEND = Path(__file__).resolve().parents[1]
 SAMPLE = BACKEND.parent / "data" / "sample_event.json"
 MACHINES = {"solve": "solve.asl.json", "rsvp": "repair.asl.json"}

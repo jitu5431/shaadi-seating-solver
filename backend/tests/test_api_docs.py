@@ -29,6 +29,9 @@ from shaadi.local_runner import LocalWorkflowRunner
 from shaadi.memory_store import InMemoryStore
 from shaadi.services import Services
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs" / "api.md"
 MARKER = re.compile(

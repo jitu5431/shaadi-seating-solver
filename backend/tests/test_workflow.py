@@ -17,6 +17,9 @@ from shaadi.models import Event, Guest, Rule, Table, load_event
 from shaadi.ports import ConflictError, attempt_id
 from shaadi.workflow import WorkflowError, compare_plans, pick_best
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 SAMPLE = Path(__file__).resolve().parents[2] / "data" / "sample_event.json"
 QUICK = 20_000  # iterations per second of budget in the small-event tests
 

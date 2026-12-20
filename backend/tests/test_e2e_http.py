@@ -17,7 +17,10 @@ import uuid
 import pytest
 
 API = os.environ.get("SHAADI_API_URL", "").rstrip("/")
-pytestmark = pytest.mark.skipif(not API, reason="set SHAADI_API_URL to run the end-to-end API test")
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not API, reason="set SHAADI_API_URL to run the end-to-end API test"),
+]
 TIMEOUT = 180  # seconds to wait for an execution
 
 

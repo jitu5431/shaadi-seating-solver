@@ -14,6 +14,9 @@ from shaadi.memory_store import InMemoryStore
 from shaadi.models import Event, Guest, Rule, Table, load_event
 from shaadi.ports import ConflictError
 
+# Uses a store, the workflow runners, AWS mocks or HTTP: run with -m integration.
+pytestmark = pytest.mark.integration
+
 SAMPLE = Path(__file__).resolve().parents[2] / "data" / "sample_event.json"
 TEMPLATE = Path(__file__).resolve().parents[1] / "template.yaml"
 
