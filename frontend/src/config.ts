@@ -16,26 +16,15 @@ export function apiUrlFrom(configured: string | undefined, dev: boolean): string
 
 export const API_URL: string | null = apiUrlFrom(import.meta.env.VITE_API_URL, import.meta.env.DEV);
 
-// The event comes from the page address (?event=my-wedding), else VITE_EVENT_ID, else "demo".
-export function eventIdFromLocation(search: string = window.location.search): string {
-  return new URLSearchParams(search).get('event') || import.meta.env.VITE_EVENT_ID || 'demo';
-}
+const LAST = 'wedding';
 
-/** A visitor's own copy of the sample on the public demo (POST /sessions): session- and 24 hex digits. */
-export function isSessionId(eventId: string): boolean {
-  return /^session-[0-9a-f]{24}$/.test(eventId);
-}
+/** The wedding this browser opened last, for a visit without its address. */
+export const lastWedding = (): string | null => window.localStorage.getItem(LAST);
 
-/** How the page names an event: a demo copy's long random id means nothing to a visitor. */
-export function eventLabel(eventId: string): string {
-  return isSessionId(eventId) ? 'your demo copy' : eventId;
-}
-
-/** Put the event in the page address without reloading, so the visitor can come back to it. */
-export function rememberEvent(eventId: string): void {
-  const url = new URL(window.location.href);
-  url.searchParams.set('event', eventId);
-  window.history.replaceState(window.history.state, '', url);
+/** Put a wedding or a seat request in the page address without reloading, so a reload comes back to it. */
+export function setAddress(params: Record<string, string>): void {
+  if (params.event) window.localStorage.setItem(LAST, params.event);
+  window.history.replaceState(null, '', `${window.location.pathname}?${new URLSearchParams(params)}`);
 }
 
 /** A number setting within the API's range, or the default when it is unset or out of range. */
@@ -46,19 +35,12 @@ export function numberSetting(raw: string | undefined, fallback: number, min: nu
   return value;
 }
 
-// The solver runs. The API accepts 1 to 8 attempts and 0 to 60 seconds per attempt.
-// Generate seating plan: 4 attempts of 5 seconds (VITE_SOLVE_ATTEMPTS, VITE_SOLVE_SECONDS).
-// Late RSVP: 2 attempts of 3 seconds (VITE_RSVP_ATTEMPTS, VITE_RSVP_SECONDS).
+// The solver: 4 attempts of 3 seconds unless set (the API takes 1 to 8 attempts of 0 to 60 seconds).
 export const SOLVE_ATTEMPTS = numberSetting(import.meta.env.VITE_SOLVE_ATTEMPTS, 4, 1, 8);
-export const SOLVE_SECONDS = numberSetting(import.meta.env.VITE_SOLVE_SECONDS, 5, 0, 60, false);
-export const RSVP_ATTEMPTS = numberSetting(import.meta.env.VITE_RSVP_ATTEMPTS, 2, 1, 8);
-export const RSVP_SECONDS = numberSetting(import.meta.env.VITE_RSVP_SECONDS, 3, 0, 60, false);
+export const SOLVE_SECONDS = numberSetting(import.meta.env.VITE_SOLVE_SECONDS, 3, 0, 60, false);
 
-// How often to ask whether a run has finished: soon at first (a late RSVP takes well
-// under a second), then once a second, as docs/api.md suggests.
-export const POLL_SCHEDULE_MS = [250, 250, 500, 500];
 export const POLL_MS = 1000;
-// Stop waiting after this long, and offer to check again. The run may still finish.
+/** Stop waiting for a solve after this long. */
 export const MAX_WAIT_MS = 3 * 60 * 1000;
-// Polls that may fail in a row before the page reports that it lost contact.
-export const MAX_POLL_FAILURES = 3;
+/** How often the request list and a guest's own request refresh. */
+export const REFRESH_MS = 15_000;

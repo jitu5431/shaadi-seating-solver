@@ -1,290 +1,293 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createApi, errorMessage, type Api } from './api';
-import { isOriginalSample, SAMPLE_BENCHMARK, scoredWithDefaults } from './benchmark';
-import { buildComparison } from './comparison';
-import { ComparisonPanel } from './components/ComparisonPanel';
-import { EventHeader, EventSummary } from './components/EventHeader';
-import { FloorPlan, type PlanView, type Selection } from './components/FloorPlan';
-import { MetricsPanel, SolverDetails } from './components/MetricsPanel';
-import { FirstVisitHint, LoadError, MissingApi, MissingEvent, SessionError } from './components/Notices';
-import { PrintChart } from './components/PrintChart';
-import { RsvpForm } from './components/RsvpForm';
-import { RuleBadges } from './components/RuleBadges';
-import { environmentLabel, RunStatus } from './components/RunStatus';
-import { API_URL, eventIdFromLocation, eventLabel, isSessionId, rememberEvent } from './config';
-import { rsvpReasons } from './explain';
-import { ruleChecks, wheelchairSeats } from './plan';
-import type { Access } from './types';
-import { useSeating } from './useSeating';
-import { venueFor } from './venues';
+import type { FormEvent } from 'react';
+import { createApi, errorMessage, isNotFound } from './api';
+import type { Api } from './api';
+import { GuestList } from './components/GuestList';
+import { JoinPage } from './components/JoinPage';
+import { NOTICE, Requests } from './components/Requests';
+import { Seating } from './components/Seating';
+import { VenueCanvas } from './components/VenueCanvas';
+import { VenueEditor } from './components/VenueEditor';
+import { API_URL, MAX_WAIT_MS, POLL_MS, REFRESH_MS, SOLVE_ATTEMPTS, SOLVE_SECONDS, lastWedding, setAddress } from './config';
+import type { Board, GuestDraft, Venue } from './types';
+import { PRESETS, itemName, seatsOf, tablesOf } from './venue';
 
-export interface AppProps {
-  /** The API; by default the one at API_URL. Null when there is none (a build without VITE_API_URL). */
-  api?: Api | null;
-  /** The event to show (tests). By default the page address chooses, or on the public demo
-   * the visitor's own copy. */
-  eventId?: string;
-  /** Poll every this many ms (tests); by default soon at first, then once a second. */
-  pollMs?: number;
-  /** Stop waiting for a run after this long (tests). */
-  maxWaitMs?: number;
+const TABS = ['Venue', 'Guests', 'Seating', 'Requests'] as const;
+type Tab = (typeof TABS)[number];
+type Message = { text: string; bad?: boolean };
+
+export default function App({ api: given }: { api?: Api }) {
+  const api = useMemo(() => given ?? (API_URL === null ? null : createApi(API_URL)), [given]);
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('join');
+  if (!api) return <p className="message bad">This build has no API address. Set VITE_API_URL and build again.</p>;
+  if (code) return <JoinPage api={api} code={code} requestId={params.get('request')} />;
+  return <Organiser api={api} />;
 }
 
-const defaultApi = API_URL === null ? null : createApi(API_URL);
-const LATE_GUEST = /^(.*) #\d+$/;
+function Start({ api, onStart }: { api: Api; onStart: (board: Board) => void }) {
+  const [name, setName] = useState('');
+  const [preset, setPreset] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
-const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-
-function scrollToId(id: string) {
-  document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-}
-
-export default function App({ api = defaultApi, eventId, pollMs, maxWaitMs }: AppProps) {
-  if (!api) {
-    return (
-      <>
-        <EventHeader />
-        <main className="app-main">
-          <MissingApi />
-        </main>
-      </>
-    );
-  }
-  return <EventChooser api={api} eventId={eventId} pollMs={pollMs} maxWaitMs={maxWaitMs} />;
-}
-
-type Choice = { kind: 'choosing' } | { kind: 'chosen'; eventId: string; access: Access } | { kind: 'failed'; message: string };
-
-/**
- * Which event the page shows: the one given (tests), else the page address's. On the public
- * demo (GET /health says access "sessions") every visitor works on an own copy of the sample:
- * the one in the address if it is a copy, else a new one from POST /sessions, whose id then
- * goes into the address so the visitor can come back to it.
- */
-function EventChooser({ api, eventId, pollMs, maxWaitMs }: { api: Api; eventId?: string; pollMs?: number; maxWaitMs?: number }) {
-  const [choice, setChoice] = useState<Choice>(eventId ? { kind: 'chosen', eventId, access: 'open' } : { kind: 'choosing' });
-  const asked = useRef(false);
-
-  const newCopy = useCallback(async () => {
-    setChoice({ kind: 'choosing' });
+  async function start(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
     try {
-      const created = await api.createSession();
-      rememberEvent(created.eventId);
-      setChoice({ kind: 'chosen', eventId: created.eventId, access: 'sessions' });
-    } catch (error) {
-      setChoice({ kind: 'failed', message: errorMessage(error) });
+      onStart(await api.createWedding(name.trim(), PRESETS[preset].venue));
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
     }
-  }, [api]);
-
-  useEffect(() => {
-    if (eventId || asked.current) return; // once per page, even when React runs effects twice
-    asked.current = true;
-    void (async () => {
-      let access: Access = 'open';
-      try {
-        access = (await api.health()).access ?? 'open';
-      } catch {
-        // no answer: the dashboard reports that the API cannot be reached
-      }
-      const requested = eventIdFromLocation();
-      if (access === 'sessions' && !isSessionId(requested)) await newCopy();
-      else setChoice({ kind: 'chosen', eventId: requested, access });
-    })();
-  }, [api, eventId, newCopy]);
-
-  if (choice.kind === 'chosen') {
-    return (
-      <Dashboard
-        key={choice.eventId}
-        api={api}
-        eventId={choice.eventId}
-        access={choice.access}
-        onNewCopy={() => void newCopy()}
-        pollMs={pollMs}
-        maxWaitMs={maxWaitMs}
-      />
-    );
   }
+
   return (
-    <>
-      <EventHeader />
-      <main className="app-main">
-        {choice.kind === 'failed' ? (
-          <SessionError message={choice.message} onRetry={() => void newCopy()} />
-        ) : (
-          <p className="loading" role="status">
-            <span className="spinner" aria-hidden="true" /> Loading the event…
-          </p>
-        )}
-      </main>
-    </>
+    <form className="start" onSubmit={start}>
+      <h1>Plan your wedding seating</h1>
+      <p>Draw the venue, add your guests, and everyone gets a seat with their family.</p>
+      <label>
+        Name of the wedding
+        <input required maxLength={80} placeholder="Asha and Ravi" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <fieldset>
+        <legend>Start from</legend>
+        <div className="presets">
+          {PRESETS.map((p, i) => (
+            <label key={p.name} className="preset">
+              <input type="radio" name="preset" checked={preset === i} onChange={() => setPreset(i)} />
+              <VenueCanvas floor={p.venue.floors[0]} />
+              <strong>{p.name}</strong>
+              <small>{p.about}</small>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {error && (
+        <p className="message bad" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="submit" className="primary" disabled={busy}>
+        {busy ? 'Creating…' : 'Create venue'}
+      </button>
+    </form>
   );
 }
 
-interface DashboardProps {
-  api: Api;
-  eventId: string;
-  access: Access;
-  onNewCopy(): void;
-  pollMs?: number;
-  maxWaitMs?: number;
-}
+function Organiser({ api }: { api: Api }) {
+  const [board, setBoard] = useState<Board | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<Tab>('Venue');
+  const [venueDraft, setVenueDraft] = useState<Venue | null>(null);
+  const [guestDraft, setGuestDraft] = useState<GuestDraft[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [arranging, setArranging] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+  // Counts the changes sent, so that a refresh that started before one never overwrites its answer.
+  const changes = useRef(0);
 
-function Dashboard({ api, eventId, access, onNewCopy, pollMs, maxWaitMs }: DashboardProps) {
-  const s = useSeating(api, eventId, { pollMs, maxWaitMs });
-  const label = eventLabel(eventId);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [view, setView] = useState<PlanView>('after');
-  const [affectedOnly, setAffectedOnly] = useState(false);
-  const [shownVersion, setShownVersion] = useState<number | null>(null);
-
-  // A new plan starts with a clean floor plan: no selection, after the RSVP, every table.
-  const version = s.plan?.version ?? null;
-  if (version !== shownVersion) {
-    setShownVersion(version);
-    setSelection(null);
-    setView('after');
-    setAffectedOnly(false);
-  }
-
-  const event = s.event;
-  const plan = s.plan;
-  const venue = useMemo(() => (event ? venueFor(event.tables) : null), [event]);
-  const sample = useMemo(() => (event ? isOriginalSample(event) : false), [event]);
-  const comparison = useMemo(
-    () => (event && plan && plan.kind === 'rsvp' && s.previous ? buildComparison(event, plan, s.previous) : null),
-    [event, plan, s.previous],
-  );
-  const checks = useMemo(() => (event && plan ? ruleChecks(event, plan.assignments) : null), [event, plan]);
-  const perWheelchair = event ? wheelchairSeats(event) : 2;
-  const reasons = useMemo(() => (event && comparison ? rsvpReasons(event, comparison, perWheelchair) : []), [event, comparison, perWheelchair]);
-  const benchmark =
-    sample && event && plan && plan.kind === 'solve' && scoredWithDefaults(event, plan) ? SAMPLE_BENCHMARK.totalPenalty : null;
-  const seatedParties = useMemo(() => {
-    const names = new Set<string>();
-    for (const guest of event?.guests ?? []) {
-      const late = LATE_GUEST.exec(guest.name);
-      if (late) names.add(late[1]);
-    }
-    return [...names];
-  }, [event]);
-
-  // After a late RSVP is saved, bring its result into view.
-  const savedRsvp = s.run?.kind === 'rsvp' && s.run.phase === 'saved' ? s.run.id : null;
-  useEffect(() => {
-    if (savedRsvp !== null) scrollToId('comparison-title');
-  }, [savedRsvp]);
-
-  const select = useCallback((next: Selection | null) => setSelection(next), []);
-  const showAffected = useCallback(() => {
-    setView('after');
-    setAffectedOnly(true);
-    scrollToId('floor-title');
+  const open = useCallback((next: Board) => {
+    setAddress({ event: next.eventId });
+    setBoard(next);
   }, []);
-  const ready = s.status === 'ready' && event !== null;
-  const where = environmentLabel(s.health);
-  const runStatus = (run: NonNullable<typeof s.run>) => (
-    <RunStatus run={run} health={s.health} hasPlan={plan !== null} busy={s.busy} onCheckAgain={() => void s.checkAgain()} onDismiss={s.dismissRun} />
-  );
-  const solveRun = s.run?.kind === 'solve' ? s.run : null;
-  const rsvpRun = s.run?.kind === 'rsvp' ? s.run : null;
 
-  // A: the event and the main action; B: how good the plan is; C: the floor plan;
-  // D: late RSVPs and what they changed; E: the solver's details, folded.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('event') ?? lastWedding();
+    if (!id) return setLoading(false);
+    api
+      .getBoard(id)
+      .then(open, (e) => setMessage({ text: isNotFound(e) ? 'That wedding is no longer here. Weddings are kept for 7 days.' : errorMessage(e), bad: true }))
+      .finally(() => setLoading(false));
+  }, [api, open]);
+
+  const unsaved = venueDraft !== null || guestDraft !== null;
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
+
+  // New requests appear by themselves while the list is open.
+  const eventId = board?.eventId;
+  useEffect(() => {
+    if (tab !== 'Requests' || !eventId) return;
+    const refresh = () => {
+      const before = changes.current;
+      if (document.hidden) return;
+      api.getBoard(eventId).then(
+        (next) => changes.current === before && setBoard(next),
+        () => {}, // the next refresh tries again
+      );
+    };
+    refresh();
+    const timer = setInterval(refresh, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [api, tab, eventId]);
+
+  /** Send a change and show its answer. Rethrows nothing: an error becomes the message. */
+  async function run(work: () => Promise<Message | void>) {
+    changes.current++;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const done = await work();
+      if (done) setMessage(done);
+    } catch (e) {
+      setMessage({ text: errorMessage(e), bad: true });
+    }
+    changes.current++;
+    setBusy(false);
+  }
+
+  async function saveDrafts(id: string): Promise<void> {
+    if (venueDraft) {
+      setBoard(await api.saveVenue(id, venueDraft));
+      setVenueDraft(null);
+    }
+    if (guestDraft) {
+      setBoard(await api.saveGuests(id, guestDraft));
+      setGuestDraft(null);
+    }
+  }
+
+  async function arrange(id: string): Promise<Message> {
+    await saveDrafts(id);
+    let run = await api.startSolve(id, { attempts: SOLVE_ATTEMPTS, seconds: SOLVE_SECONDS, keepGroups: true });
+    const until = Date.now() + MAX_WAIT_MS;
+    while (run.status === 'RUNNING' && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      run = await api.getExecution(run.executionId);
+    }
+    if (run.status === 'RUNNING') return { text: 'This is taking longer than usual. Reload the page in a minute.', bad: true };
+    if (run.status === 'FAILED') return { text: run.error ?? 'The seating could not be arranged.', bad: true };
+    setBoard(await api.getBoard(id));
+    return { text: 'Everyone has a seat.' };
+  }
+
+  if (loading) return <p className="message">Loading…</p>;
+  if (!board)
+    return (
+      <main>
+        {message && <p className={`message ${message.bad ? 'bad' : ''}`}>{message.text}</p>}
+        <Start
+          api={api}
+          onStart={(b) => {
+            setMessage(null);
+            open(b);
+          }}
+        />
+      </main>
+    );
+
+  const id = board.eventId;
+  const venue = venueDraft ?? board.venue;
+  const guests = guestDraft ?? board.guests;
+  const waiting = board.requests.filter((r) => r.status === 'waiting').length;
+  const names = new Map(board.venue.floors.flatMap((f) => f.items.map((i) => [i.id, itemName(i)])));
+  const told = (next: Board): string =>
+    next.filled.map((f) => `${f.name} now has ${names.get(f.tableId)}. ${NOTICE[f.notice]}.`).join(' ');
+  const counts: Partial<Record<Tab, number>> = { Guests: guests.length, Requests: waiting };
+  const changed: Partial<Record<Tab, boolean>> = { Venue: venueDraft !== null, Guests: guestDraft !== null };
+
   return (
     <>
-      <a className="skip-link" href="#floor-title">
-        Skip to the floor plan
-      </a>
-      <EventHeader />
-      <main className="app-main">
-        <FirstVisitHint />
-
-        {s.status === 'loading' && (
-          <p className="loading" role="status">
-            <span className="spinner" aria-hidden="true" /> Loading the event…
-          </p>
+      <header>
+        <h1>{board.name}</h1>
+        <p className="hint">
+          Keep this page's address private: it opens your plan. Kept until{' '}
+          {new Date(board.endsAt * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}.
+        </p>
+        <nav aria-label="Steps">
+          {TABS.map((t) => (
+            <button key={t} type="button" aria-current={tab === t ? 'page' : undefined} onClick={() => setTab(t)}>
+              {t}
+              {!!counts[t] && <span className="count">{counts[t]}</span>}
+              {changed[t] && <span className="unsaved">unsaved</span>}
+            </button>
+          ))}
+        </nav>
+      </header>
+      <main>
+        <div role={message?.bad ? 'alert' : 'status'}>
+          {message && (
+            <p className={`message ${message.bad ? 'bad' : 'good'}`}>
+              {message.text}
+              <button type="button" className="quiet" onClick={() => setMessage(null)}>
+                Close
+              </button>
+            </p>
+          )}
+        </div>
+        {tab === 'Venue' && (
+          <VenueEditor
+            venue={venue}
+            dirty={venueDraft !== null}
+            busy={busy}
+            onChange={setVenueDraft}
+            onSave={() =>
+              run(async () => {
+                const next = await api.saveVenue(id, venue);
+                setBoard(next);
+                setVenueDraft(null);
+                if (board.assignments && !next.assignments) return { text: 'Venue saved. The old seating no longer fits it: arrange again in Seating.' };
+              })
+            }
+          />
         )}
-        {s.status === 'error' && <LoadError message={s.loadError ?? ''} apiUrl={api.baseUrl} onRetry={s.reload} />}
-        {s.status === 'missing' && (
-          <MissingEvent eventId={eventId} access={access} onLoadSample={() => void s.loadSample()} onNewCopy={onNewCopy} />
+        {tab === 'Guests' && (
+          <GuestList
+            guests={guests}
+            seats={seatsOf(tablesOf(venue))}
+            arranged={board.assignments !== null}
+            dirty={guestDraft !== null}
+            busy={busy}
+            onChange={setGuestDraft}
+            onSave={() =>
+              run(async () => {
+                setBoard(await api.saveGuests(id, guests));
+                setGuestDraft(null);
+              })
+            }
+          />
         )}
-
-        {ready && event && (
-          <EventSummary eventId={label} event={event} plan={plan} busy={s.busy} onGenerate={() => void s.generate()} onPrint={() => window.print()} />
+        {tab === 'Seating' && (
+          <Seating
+            board={board}
+            unsaved={unsaved}
+            busy={busy}
+            arranging={arranging}
+            onArrange={() => {
+              setArranging(true);
+              void run(() => arrange(id)).finally(() => setArranging(false));
+            }}
+            onFree={(guest) =>
+              run(async () => {
+                const next = await api.freeSeat(id, guest.id);
+                setBoard(next);
+                setGuestDraft((d) => d && d.filter((g) => g.id !== guest.id));
+                return { text: `${guest.name}'s seat is free. ${told(next) || 'Nobody waiting fits it.'}` };
+              })
+            }
+          />
         )}
-        {solveRun && runStatus(solveRun)}
-
-        {ready && event && (
-          <>
-            <div className="quality">
-              {checks && (
-                <section className="panel rules" aria-labelledby="rules-title">
-                  <h2 id="rules-title">
-                    Hard rules <span className="heading-note">press one to see it on the floor plan</span>
-                  </h2>
-                  <RuleBadges
-                    checks={checks}
-                    selected={selection?.kind === 'rule' ? selection.id : null}
-                    onSelect={(id) => select(id === null ? null : { kind: 'rule', id, scroll: 'center' })}
-                  />
-                </section>
-              )}
-              <MetricsPanel plan={plan} timing={s.planTiming} comparison={comparison} benchmark={benchmark} />
-            </div>
-
-            <FloorPlan
-              event={event}
-              plan={plan}
-              comparison={comparison}
-              venue={venue}
-              selection={selection}
-              onSelect={select}
-              view={view}
-              onView={setView}
-              affectedOnly={affectedOnly}
-              onAffectedOnly={setAffectedOnly}
-            />
-
-            <div className="rsvp-area">
-              <RsvpForm
-                blockedReason={plan ? null : 'Generate a seating plan first, then add late guests to it.'}
-                lockedReason={
-                  s.rsvpLocked ? 'The last late RSVP’s outcome is unknown. Check its status first, so the family is not added twice.' : null
-                }
-                busy={s.busy}
-                perWheelchair={perWheelchair}
-                seatedParties={seatedParties}
-                onSubmit={s.addLateRsvp}
-              />
-              <div className="rsvp-result">
-                {rsvpRun && runStatus(rsvpRun)}
-                {comparison ? (
-                  <ComparisonPanel comparison={comparison} reasons={reasons} onShowAffected={showAffected} />
-                ) : (
-                  !rsvpRun && (
-                    <section className="panel rsvp-empty" aria-labelledby="rsvp-empty-title">
-                      <h2 id="rsvp-empty-title">Late RSVP result</h2>
-                      <p className="muted">
-                        When a family answers late, its result appears here: how much of the existing seating stayed, who moved
-                        where, and where the new guests sit.
-                      </p>
-                    </section>
-                  )
-                )}
-              </div>
-            </div>
-
-            {plan && (
-              <SolverDetails plan={plan} execution={s.planExecution} timing={s.planTiming} benchmark={benchmark} health={s.health} />
-            )}
-            {plan && <PrintChart eventId={label} event={event} plan={plan} />}
-          </>
+        {tab === 'Requests' && (
+          <Requests
+            board={board}
+            busy={busy}
+            onAct={(request, action) =>
+              run(async () => {
+                const next = await api.actOnRequest(id, request.id, action);
+                setBoard(next);
+                if (action === 'seat') return { text: told(next) };
+                if (action === 'notify') return { text: `${request.name}: ${NOTICE[next.requests.find((r) => r.id === request.id)!.notice!.status]}.` };
+              })
+            }
+          />
         )}
       </main>
-      <footer className="app-footer">
-        <p>Shaadi Seating Solver{where ? ` · connected to ${where}` : ''}</p>
-      </footer>
     </>
   );
 }

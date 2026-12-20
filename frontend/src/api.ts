@@ -1,4 +1,4 @@
-import type { DiffResponse, EventData, Execution, Health, Plan, RsvpRequest, SeedResult, SessionResult, SolveRequest } from './types';
+import type { Board, Execution, GuestDraft, JoinRequest, JoinStatus, Venue } from './types';
 
 /** An error answer from the API ({"error": {"code", "message"}}), or no answer at all (status 0). */
 export class ApiError extends Error {
@@ -14,17 +14,18 @@ export class ApiError extends Error {
 }
 
 export interface Api {
-  baseUrl: string;
-  health(): Promise<Health>;
-  /** A visitor's own copy of the sample event, on the public demo. */
-  createSession(): Promise<SessionResult>;
-  seed(eventId: string): Promise<SeedResult>;
-  getEvent(eventId: string): Promise<EventData>;
-  startSolve(eventId: string, body: SolveRequest): Promise<Execution>;
-  startRsvp(eventId: string, body: RsvpRequest): Promise<Execution>;
+  createWedding(name: string, venue: Venue): Promise<Board>;
+  getBoard(eventId: string): Promise<Board>;
+  saveVenue(eventId: string, venue: Venue): Promise<Board>;
+  saveGuests(eventId: string, guests: GuestDraft[]): Promise<Board>;
+  startSolve(eventId: string, body: { attempts: number; seconds: number; keepGroups?: boolean }): Promise<Execution>;
   getExecution(executionId: string): Promise<Execution>;
-  getLatestPlan(eventId: string): Promise<Plan>;
-  getDiff(eventId: string, from: number, to: number): Promise<DiffResponse>;
+  /** The guest is not coming: their seat goes to the first person waiting who fits it. */
+  freeSeat(eventId: string, guestId: string): Promise<Board>;
+  actOnRequest(eventId: string, requestId: string, action: 'seat' | 'notify' | 'remove'): Promise<Board>;
+  getJoin(code: string): Promise<{ name: string }>;
+  requestSeat(code: string, body: JoinRequest): Promise<{ requestId: string }>;
+  getRequest(code: string, requestId: string): Promise<JoinStatus>;
 }
 
 export interface ApiOptions {
@@ -141,26 +142,22 @@ export function createApi(baseUrl: string, fetchFn: typeof fetch = (...args) => 
 
   const id = encodeURIComponent;
   return {
-    baseUrl,
-    health: () => request('GET', '/health'),
-    createSession: () => request('POST', '/sessions'),
-    seed: (eventId) => request('POST', `/events/${id(eventId)}/seed`),
-    getEvent: (eventId) => request('GET', `/events/${id(eventId)}`),
+    createWedding: (name, venue) => request('POST', '/weddings', { name, venue }),
+    getBoard: (eventId) => request('GET', `/events/${id(eventId)}/board`),
+    saveVenue: (eventId, venue) => request('POST', `/events/${id(eventId)}/venue`, { venue }),
+    saveGuests: (eventId, guests) => request('POST', `/events/${id(eventId)}/guests`, { guests }),
     startSolve: (eventId, body) => request('POST', `/events/${id(eventId)}/solve`, body),
-    startRsvp: (eventId, body) => request('POST', `/events/${id(eventId)}/rsvp`, body),
     getExecution: (executionId) => request('GET', `/executions/${id(executionId)}`),
-    getLatestPlan: (eventId) => request('GET', `/events/${id(eventId)}/plans/latest`),
-    getDiff: (eventId, from, to) => request('GET', `/events/${id(eventId)}/diff?from=${from}&to=${to}`),
+    freeSeat: (eventId, guestId) => request('POST', `/events/${id(eventId)}/seats/free`, { guestId }),
+    actOnRequest: (eventId, requestId, action) => request('POST', `/events/${id(eventId)}/requests/${id(requestId)}`, { action }),
+    getJoin: (code) => request('GET', `/join/${id(code)}`),
+    requestSeat: (code, body) => request('POST', `/join/${id(code)}`, body),
+    getRequest: (code, requestId) => request('GET', `/join/${id(code)}/${id(requestId)}`),
   };
 }
 
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
-}
-
-/** No answer (status 0), or a server error: the request may or may not have taken effect. */
-export function outcomeUnknown(error: unknown): boolean {
-  return !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
 }
 
 export function errorMessage(error: unknown): string {

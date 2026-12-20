@@ -2,7 +2,7 @@
   "name": "shaadi-seating-solver-ui",
   "private": true,
   "version": "0.1.0",
-  "description": "Web UI for the Shaadi Seating Solver: generate a seating plan, see the floor plan, seat late RSVPs.",
+  "description": "Web UI for the Shaadi Seating Solver: draw the venue, seat the guests, handle seat requests.",
   "license": "MIT",
   "type": "module",
   "engines": {
