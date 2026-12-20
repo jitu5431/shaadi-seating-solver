@@ -191,3 +191,46 @@ def test_no_warm_tables_is_a_warning():
     report = check_feasibility(Event(guests=[guest(1, age=72)], tables=[table(1)]))
     assert report.ok
     assert report.warnings == ["No table is warm, so 1 elder will sit at normal tables."]
+
+
+def test_each_wheelchair_user_needs_two_seats_at_one_accessible_table():
+    """Three accessible tables of 3 seats hold 9 seats, but only one wheelchair each: the seat
+    total alone said 4 wheelchair users (8 seat-equivalents) fit, and the solver then failed."""
+    guests = [guest(n, party=f"P{n}", wheelchair=True) for n in range(4)]
+    tables = [table(n, capacity=3, accessible=True) for n in range(1, 4)] + [table(4)]
+    report = check_feasibility(Event(guests=guests, tables=tables))
+    assert report.errors == [
+        "Not enough room at accessible tables: a wheelchair user takes 2 seat-equivalents at one table, so the "
+        "accessible tables (3 tables, the largest with 3 seats) can seat only 3 wheelchair users, but 4 wheelchair "
+        "users need a place. Make the accessible tables larger, or mark another table as accessible."
+    ]
+    assert check_feasibility(Event(guests=guests[:3], tables=tables)).ok
+
+
+def test_one_seat_accessible_tables_cannot_take_a_wheelchair():
+    tables = [table(1, capacity=1, accessible=True), table(2, capacity=1, accessible=True), table(3)]
+    report = check_feasibility(Event(guests=[guest(1, wheelchair=True)], tables=tables))
+    assert report.errors == [
+        "Not enough room at accessible tables: a wheelchair user takes 2 seat-equivalents at one table, so the "
+        "accessible tables (2 tables, the largest with 1 seat) can seat only 0 wheelchair users, but 1 wheelchair "
+        "user needs a place. Make the accessible tables larger, or mark another table as accessible."
+    ]
+
+
+def test_elders_who_use_wheelchairs_need_two_seats_at_one_accessible_table_away_from_the_draught():
+    """Accessible warm and normal tables of 3 and 1 seats hold the 4 seat-equivalents two such
+    elders need, but only the table of 3 can take a wheelchair. The draughty accessible table
+    has room, but not for elders."""
+    guests = [guest(n, party=f"P{n}", age=80, wheelchair=True) for n in range(2)]
+    tables = [
+        table(1, capacity=3, accessible=True),
+        table(2, capacity=1, accessible=True),
+        table(3, zone="draughty", accessible=True),
+        table(4),
+    ]
+    report = check_feasibility(Event(guests=guests, tables=tables))
+    assert report.errors == [
+        "Not enough room at accessible tables away from the draught: a wheelchair user takes 2 seat-equivalents "
+        "at one table, so the accessible warm and normal tables can seat only 1 of the 2 elders who use "
+        "wheelchairs. Make them larger, or mark another warm or normal table as accessible."
+    ]

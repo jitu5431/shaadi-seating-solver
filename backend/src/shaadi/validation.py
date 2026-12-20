@@ -64,6 +64,12 @@ def _table_seats(tables: list[Table]) -> int:
     return sum(t.capacity for t in tables)
 
 
+def _wheelchair_places(tables: list[Table]) -> int:
+    """How many wheelchair users the tables can seat: each takes WHEELCHAIR_SEATS seat-equivalents
+    at one table, so a table of 3 seats takes one, and a table of 1 seat none."""
+    return sum(t.capacity // WHEELCHAIR_SEATS for t in tables)
+
+
 def _party_seats(members: list[Guest]) -> int:
     return sum(g.seats for g in members)
 
@@ -184,6 +190,14 @@ def check_feasibility(event: Event) -> Report:
                 f"Not enough accessible space: wheelchair users need {_n(wheelchair_seats, 'seat-equivalent')} ({users}), "
                 f"but the accessible tables hold only {_n(accessible_seats, 'seat')} ({_n(len(accessible), 'table')})."
             )
+        elif (places := _wheelchair_places(accessible)) < len(wheelchair):
+            report.errors.append(
+                f"Not enough room at accessible tables: a wheelchair user takes {WHEELCHAIR_SEATS} seat-equivalents at "
+                f"one table, so the accessible tables ({_n(len(accessible), 'table')}, the largest with "
+                f"{_n(max(t.capacity for t in accessible), 'seat')}) can seat only {_n(places, 'wheelchair user')}, "
+                f"but {_n(len(wheelchair), 'wheelchair user')} {'needs' if len(wheelchair) == 1 else 'need'} a place. "
+                "Make the accessible tables larger, or mark another table as accessible."
+            )
         else:
             report.info.append(
                 f"Accessible space: wheelchair users need {_n(wheelchair_seats, 'seat-equivalent')} ({users}); "
@@ -219,6 +233,14 @@ def check_feasibility(event: Event) -> Report:
                     f"Not enough accessible seats away from the draught: elders who use wheelchairs need "
                     f"{_n(needed_here, 'seat-equivalent')} ({_n(len(wheelchair_elders), 'elder')}), but accessible warm "
                     f"and normal tables hold only {_n(have, 'seat')}. Mark another warm or normal table as accessible."
+                )
+            elif (places := _wheelchair_places(accessible_draught_free)) < len(wheelchair_elders):
+                who = "elder who uses a wheelchair" if len(wheelchair_elders) == 1 else "elders who use wheelchairs"
+                report.errors.append(
+                    f"Not enough room at accessible tables away from the draught: a wheelchair user takes "
+                    f"{WHEELCHAIR_SEATS} seat-equivalents at one table, so the accessible warm and normal tables can "
+                    f"seat only {places} of the {len(wheelchair_elders)} {who}. Make them larger, or mark another "
+                    "warm or normal table as accessible."
                 )
 
     # 4. Parties larger than any table.
