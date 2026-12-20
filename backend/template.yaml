@@ -20,8 +20,8 @@ Globals:
         RULES_TABLE: !Ref RulesTable
         PLANS_TABLE: !Ref PlansTable
         ATTEMPTS_TABLE: !Ref AttemptsTable
-        # Empty on AWS (boto3 then uses DynamoDB itself). sam local sets it to DynamoDB
-        # Local through local/sam-env.json.
+        # Empty on AWS, so boto3 uses DynamoDB itself. sam local points it at DynamoDB
+        # Local (backend/env.local.json, used by scripts/sam_local_api.sh).
         AWS_ENDPOINT_URL_DYNAMODB: ""
 
 Resources:

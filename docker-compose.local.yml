@@ -1,0 +1,20 @@
+# Local stand-ins for the AWS side, for development and tests. Nothing here talks to AWS.
+#
+#   scripts/local_aws_up.sh                      start DynamoDB Local and create the tables
+#   scripts/sam_local_api.sh                     the real Lambda handlers in sam local, on port 3000
+#   docker compose -f docker-compose.local.yml down
+#
+# DynamoDB Local listens on 127.0.0.1 only. Lambda containers started by sam local join the
+# shaadi-local network and reach DynamoDB Local as http://shaadi-dynamodb-local:8000.
+services:
+  dynamodb-local:
+    image: amazon/dynamodb-local:3.3.2
+    container_name: shaadi-dynamodb-local
+    # One shared database for every client (any credentials or region), kept in memory.
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
+    ports:
+      - "127.0.0.1:8000:8000"
+
+networks:
+  default:
+    name: shaadi-local
