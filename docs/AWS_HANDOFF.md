@@ -2,7 +2,34 @@
 
 The project is built and tested offline (see "Offline mode" in `CLAUDE.md`). This file lists every check that only real AWS can answer, so the AWS step goes quickly once the keys arrive.
 
-**Status: nothing has been deployed or tested on AWS yet.** Every AWS box below is unticked. Tick a box only after the check has passed on AWS, and commit the change. Section 0 is offline work: a tick there means done and tested on this machine.
+**Status (20 December 2026): deployed and checked on AWS.** The results are in "Checked on AWS" just below. The boxes further down are the original checklist.
+
+## Checked on AWS (20 December 2026)
+
+Stack `shaadi-seating-solver` in ap-south-1. API `https://kd39zor05i.execute-api.ap-south-1.amazonaws.com`. Page `https://main.dlbdqziec6e2c.amplifyapp.com` (Amplify Hosting, manual deployment of `frontend/dist`: the Amplify app is not connected to GitHub, because the deploying account has no admin rights on the repository).
+
+| Check | Result on AWS |
+|---|---|
+| A4, A5 | $5 monthly budget with email alerts. Lambda concurrency was 10; an increase to 1,000 was requested. |
+| D1 to D5 | `sam validate --lint`, `sam build` and `sam deploy` passed. `backend/samconfig.toml` holds the settings, with no secrets. |
+| L1 | `/health`: `store` dynamodb, `workflow` aws, `access` sessions. |
+| L2 | Unsigned seed 403; signed seed 200 with 400 guests, 110 parties, 46 tables, 1 rule, 410 needed, 460 seats. |
+| L3, L3b | `GET /events/demo` 200. `POST /sessions` 201 with a `session-` id expiring in 7 days. A solve on `demo` 403. |
+| L4, L5 | Solve of 4 attempts x 5 s: SUCCEEDED, plan version 1, **score 104** (gap 0 to the benchmark), 0 hard violations. Attempt scores 104, 104, 104, 132, each stopped by iterations after 1.2 to 1.5 s. Click to finished plan: about 13 s cold, 3.9 s warm. |
+| L6, L7 | Sharma family RSVP: SUCCEEDED, version 2, **3 guests moved**, 0 protected guests moved, family at T07 and T16. Diff: 5 added, 3 moved. |
+| L8 | 404 unknown event, 400 for 12 attempts, 409 RSVP without a plan, 400 bad execution id. |
+| L9 | Preflight from the Amplify origin gets `access-control-allow-origin`; from `https://example.com` it gets none. |
+| L10 | Sequential `POST /sessions` never exceed 1 a second (each takes over a second). Six concurrent ones: two 429s. |
+| L11, L15 | The impossible RSVP: FAILED with a readable reason (accessible space), plan stays at version 2. |
+| L13 | The four Map iterations of the solve start in the same millisecond. |
+| C1 | Five tables, PAY_PER_REQUEST, TTL enabled on all. |
+| C3 | 13 functions, all python3.12 on arm64; the attempt step has 1,792 MB, the others 256 MB. |
+| C6 | Log group `/shaadi-seating-solver/functions`, 7 days, JSON lines; event ids are shortened in logs. |
+| F4 | Headless Chromium on the Amplify URL: the page made its own copy, solved (plan version 1) and seated the Sharma family (version 2, 99.25% unchanged). |
+
+**Bug found only on AWS, now fixed:** `GET /plans/latest` and `GET /diff` on an event with no plan answered 500, because their roles could not read the guests, tables and rules tables (DynamoDB Local does not enforce IAM). The template now grants them read access, and `tests/test_regressions.py` checks it.
+
+Still to do by hand: the demo video (section 7). Section 0 is offline work: a tick there means done and tested on this machine.
 
 Who does each item:
 
