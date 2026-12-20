@@ -211,7 +211,7 @@ def _load(svc: Services, event_id: str) -> tuple[Item, Event, Item | None, list[
     wedding = _wedding(svc, event_id)
     event = svc.store.load_event(event_id) or Event()
     plan = svc.store.latest_plan(event_id)
-    if plan is not None and verify_plan(event, plan["assignments"]):
+    if plan is not None and verify_plan(desk.seated_part(event, _standing(plan)), plan["assignments"]):
         plan = None  # read while another change was being saved
     return wedding, event, plan, svc.store.list_desk(event_id, REQUEST)
 
@@ -225,8 +225,13 @@ def _find_table(venue: Item, table_id: str) -> tuple[str, str]:
     return table_id, ""
 
 
-def _plan_record(event: Event, base: Item | None, assignments: dict[str, str]) -> Item:
-    metrics = plan_metrics(event, assignments)
+def _standing(plan: Item | None) -> list[str]:
+    """The guests a plan leaves standing (too few seats); [] for plans from before that existed."""
+    return list((plan or {}).get("standing") or [])
+
+
+def _plan_record(event: Event, base: Item | None, assignments: dict[str, str], standing: list[str]) -> Item:
+    metrics = plan_metrics(desk.seated_part(event, standing), assignments)
     return {
         "kind": "desk",
         "createdAt": now_iso(),
@@ -241,6 +246,7 @@ def _plan_record(event: Event, base: Item | None, assignments: dict[str, str]) -
         "metrics": metrics,
         "reasons": [],
         "assignments": assignments,
+        "standing": standing,
     }
 
 
@@ -251,22 +257,27 @@ def _replace(svc: Services, event_id: str, wedding: Item, event: Event, plan: It
         return
     ids = {g.id for g in event.guests}
     kept = {g: t for g, t in plan["assignments"].items() if g in ids}
-    if kept and not verify_plan(event, kept):
-        svc.store.save_plan(event_id, _plan_record(event, plan, kept))
+    standing = [g for g in _standing(plan) if g in ids]
+    if kept and not verify_plan(desk.seated_part(event, standing), kept):
+        svc.store.save_plan(event_id, _plan_record(event, plan, kept, standing))
 
 
 def _change_seats(
     svc: Services, event_id: str, event: Event, plan: Item, leaving: list[str], arriving: list[tuple[Guest, str]]
 ) -> None:
-    """Save the next plan with some guests gone and others seated: all of it, or nothing."""
-    new = [g for g, _ in arriving]
+    """Save the next plan with some guests gone and others seated: all of it, or nothing. An
+    arriving guest who was standing takes a seat; any other arriving guest is new."""
+    listed = {g.id for g in event.guests}
+    new = [g for g, _ in arriving if g.id not in listed]
+    seated_now = {g.id for g, _ in arriving}
+    standing = [g for g in _standing(plan) if g not in leaving and g not in seated_now]
     after = Event([*(g for g in event.guests if g.id not in leaving), *new], event.tables, event.rules)
     assignments = {g: t for g, t in plan["assignments"].items() if g not in leaving}
     assignments.update({g.id: t for g, t in arriving})
-    problems = verify_plan(after, assignments)
+    problems = verify_plan(desk.seated_part(after, standing), assignments)
     if problems:
         raise ApiError(409, "conflict", f"That seat cannot be given: {problems[0]}")
-    record = {**_plan_record(after, plan, assignments), "parentVersion": plan["version"]}
+    record = {**_plan_record(after, plan, assignments, standing), "parentVersion": plan["version"]}
     try:
         svc.store.save_plan(
             event_id,
@@ -338,6 +349,11 @@ def _board(svc: Services, event_id: str, filled: list[Item] | None = None) -> It
         }
 
     line = [row(*x) for x in desk.rank(event, assignments, requests)]
+    standing = [
+        {"id": r["guestId"], "name": r["name"], "age": r["age"], "wheelchair": r["wheelchair"], "group": r["group"],
+         "points": points, "why": why}
+        for r, points, why in desk.rank(event, assignments, desk.standing_line(event, _standing(plan)))
+    ]
     done = [row(r, 0, []) for r in requests if desk.guest_id(r) in placed]
     return {
         "eventId": event_id,
@@ -358,6 +374,7 @@ def _board(svc: Services, event_id: str, filled: list[Item] | None = None) -> It
         "assignments": assignments if plan else None,
         "seats": {"total": event.total_seats, "used": sum(table_loads(event, assignments).values())},
         "requests": [*line, *done],
+        "standing": standing,
         "filled": filled or [],
     }
 
@@ -427,8 +444,11 @@ def free_seat(req: Request, svc: Services) -> tuple[int, Any]:
     guest = event.guest_by_id().get(gid) if isinstance(gid, str) else None
     if guest is None or plan is None:
         raise _not_found("That guest has no seat.")
-    table_id = plan["assignments"][guest.id]
-    waiting = [r for r in requests if desk.guest_id(r) != guest.id]
+    table_id = plan["assignments"].get(guest.id)
+    if table_id is None:
+        raise _not_found("That guest has no seat: they are standing.")
+    standing = [g for g in _standing(plan) if g != guest.id]
+    waiting = [*desk.standing_line(event, standing), *(r for r in requests if desk.guest_id(r) != guest.id)]
     remaining = Event([g for g in event.guests if g.id != guest.id], event.tables, event.rules)
     seated = {g: t for g, t in plan["assignments"].items() if g != guest.id}
     chosen = desk.fill_table(remaining, seated, waiting, table_id, guest.seats)
@@ -436,7 +456,13 @@ def free_seat(req: Request, svc: Services) -> tuple[int, Any]:
     if guest.id.startswith(desk.REQUEST_GUEST):
         svc.store.delete_desk(event_id, REQUEST + guest.id.removeprefix(desk.REQUEST_GUEST))
     filled = [
-        {"name": g.name, "tableId": table_id, "why": why, "notice": _notify(svc, event_id, wedding, r, table_id)}
+        {
+            "name": g.name,
+            "tableId": table_id,
+            "why": why,
+            # A standing guest is at the venue already: the hosts show them their seat.
+            "notice": "standing" if r.get("guestId") else _notify(svc, event_id, wedding, r, table_id),
+        }
         for r, g, why in chosen
     ]
     return 200, _board(svc, event_id, filled)

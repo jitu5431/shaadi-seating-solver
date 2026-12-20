@@ -18,7 +18,10 @@ export interface Api {
   getBoard(eventId: string): Promise<Board>;
   saveVenue(eventId: string, venue: Venue): Promise<Board>;
   saveGuests(eventId: string, guests: GuestDraft[]): Promise<Board>;
-  startSolve(eventId: string, body: { attempts: number; seconds: number; keepGroups?: boolean }): Promise<Execution>;
+  startSolve(
+    eventId: string,
+    body: { attempts: number; seconds: number; keepGroups?: boolean; allowStanding?: boolean },
+  ): Promise<Execution>;
   getExecution(executionId: string): Promise<Execution>;
   /** The guest is not coming: their seat goes to the first person waiting who fits it. */
   freeSeat(eventId: string, guestId: string): Promise<Board>;

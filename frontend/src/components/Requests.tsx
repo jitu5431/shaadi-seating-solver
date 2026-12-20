@@ -13,6 +13,7 @@ export const NOTICE: Record<NoticeStatus, string> = {
   failed: 'Email failed',
   no_email: 'No email given, use WhatsApp',
   off: 'Email is not set up',
+  standing: 'They were standing: show them their seat',
 };
 
 export const joinLink = (code: string) => `${window.location.origin}${window.location.pathname}?join=${code}`;

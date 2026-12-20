@@ -155,7 +155,12 @@ function Organiser({ api }: { api: Api }) {
 
   async function arrange(id: string): Promise<Message> {
     await saveDrafts(id);
-    let run = await api.startSolve(id, { attempts: SOLVE_ATTEMPTS, seconds: SOLVE_SECONDS, keepGroups: true });
+    let run = await api.startSolve(id, {
+      attempts: SOLVE_ATTEMPTS,
+      seconds: SOLVE_SECONDS,
+      keepGroups: true,
+      allowStanding: true,
+    });
     const until = Date.now() + MAX_WAIT_MS;
     while (run.status === 'RUNNING' && Date.now() < until) {
       await new Promise((r) => setTimeout(r, POLL_MS));
@@ -163,8 +168,15 @@ function Organiser({ api }: { api: Api }) {
     }
     if (run.status === 'RUNNING') return { text: 'This is taking longer than usual. Reload the page in a minute.', bad: true };
     if (run.status === 'FAILED') return { text: run.error ?? 'The seating could not be arranged.', bad: true };
-    setBoard(await api.getBoard(id));
-    return { text: 'Everyone has a seat.' };
+    const next = await api.getBoard(id);
+    setBoard(next);
+    const standing = next.standing?.length ?? 0;
+    if (!standing) return { text: 'Everyone has a seat.' };
+    return {
+      text:
+        `There are not enough seats: ${standing} ${standing === 1 ? 'guest stands' : 'guests stand'} for now. ` +
+        'Elders and wheelchair users were seated first. Freed seats go to the first in line (see Seating).',
+    };
   }
 
   if (loading) return <p className="message">Loading…</p>;

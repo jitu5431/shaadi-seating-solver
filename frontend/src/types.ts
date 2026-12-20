@@ -39,7 +39,18 @@ export interface Guest extends GuestDraft {
   id: string;
 }
 
-export type NoticeStatus = 'sent' | 'failed' | 'no_email' | 'off';
+export type NoticeStatus = 'sent' | 'failed' | 'no_email' | 'off' | 'standing';
+
+/** A guest without a seat because the venue is too small, first in line first. */
+export interface StandingGuest {
+  id: string;
+  name: string;
+  age: number;
+  wheelchair: boolean;
+  group: string;
+  points: number;
+  why: string[];
+}
 
 export interface SeatRequest {
   id: string;
@@ -69,6 +80,7 @@ export interface Board {
   assignments: Record<string, string> | null;
   seats: { total: number; used: number };
   requests: SeatRequest[];
+  standing: StandingGuest[];
   filled: { name: string; tableId: string; why: string[]; notice: NoticeStatus }[];
 }
 

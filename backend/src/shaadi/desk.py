@@ -10,6 +10,10 @@ Priority points, highest first (ties go to whoever asked first):
 
 Only people without a seat are ever ranked. Hard rules are not points: a seat that breaks
 one (no step-free access, too few places) is never offered.
+
+When the venue has too few seats, ``choose_standing`` picks who stands: wheelchair users and
+elders are seated first, then whole groups, and a group that does not fit leaves its youngest
+standing. Standing guests wait in the same line as seat requests for any seat that frees up.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from typing import Any
 from .evaluate import table_loads
 from .models import Event, Guest, Table
 from .ports import Item
+from .validation import check_feasibility
 
 WHEELCHAIR_POINTS = 30
 GROUP_POINTS = 25
@@ -32,7 +37,8 @@ _FILLER = frozenset({"family", "families", "parivar", "the", "and", "ji"})
 
 
 def guest_id(request: Mapping[str, Any]) -> str:
-    return REQUEST_GUEST + request["id"]
+    """The guest a request is, or becomes once seated. A standing guest's line item names them."""
+    return request.get("guestId") or REQUEST_GUEST + request["id"]
 
 
 def venue_tables(venue: Mapping[str, Any]) -> list[Table]:
@@ -50,6 +56,79 @@ def venue_tables(venue: Mapping[str, Any]) -> list[Table]:
         for item in floor["items"]
         if item["type"] == "table"
     ]
+
+
+# ---- standing ----
+
+
+def seated_part(event: Event, standing: Sequence[str]) -> Event:
+    """The event without its standing guests (and without rules about them): what a plan seats."""
+    out = set(standing)
+    if not out:
+        return event
+    guests = [g for g in event.guests if g.id not in out]
+    ids = {g.id for g in guests}
+    return Event(guests, event.tables, [r for r in event.rules if set(r.guest_ids) <= ids])
+
+
+def standing_line(event: Event, standing: Sequence[str]) -> list[Item]:
+    """Standing guests as items of the line for freed seats. They were invited before anyone
+    asked, so on equal points they come first (an empty createdAt sorts first)."""
+    by_id = event.guest_by_id()
+    return [
+        {
+            "id": "S" + gid,
+            "guestId": gid,
+            "name": by_id[gid].name,
+            "age": by_id[gid].age,
+            "wheelchair": by_id[gid].uses_wheelchair,
+            "group": group_label(by_id[gid].party_id),
+            "email": "",
+            "phone": "",
+            "createdAt": "",
+            "notice": None,
+        }
+        for gid in standing
+        if gid in by_id
+    ]
+
+
+def _points(guest: Guest) -> int:
+    return guest.age + (WHEELCHAIR_POINTS if guest.uses_wheelchair else 0)
+
+
+def choose_standing(event: Event) -> list[str]:
+    """Who stands when the venue cannot seat everyone; [] when it can. Deterministic.
+
+    1. Wheelchair users and elders, highest points first, each while the rest still fits.
+    2. Groups: those already partly seated first, then by their highest points. A whole group
+       if it fits, else its members one by one, highest points first: the youngest stand.
+    """
+    if check_feasibility(event).ok:
+        return []
+    ids: set[str] = set()  # the guests who get a seat
+
+    def take(guests: list[Guest]) -> bool:
+        """Seat these guests too, if everyone chosen so far still fits."""
+        trial = ids | {g.id for g in guests}
+        if not check_feasibility(seated_part(event, [g.id for g in event.guests if g.id not in trial])).ok:
+            return False
+        ids.update(trial)
+        return True
+
+    by_points = lambda g: (-_points(g), g.id)  # noqa: E731
+    for guest in sorted((g for g in event.guests if g.uses_wheelchair or g.is_elder), key=by_points):
+        take([guest])
+    groups = sorted(
+        event.parties().items(),
+        key=lambda kv: (not any(g.id in ids for g in kv[1]), -max(_points(g) for g in kv[1]), kv[0]),
+    )
+    for _, members in groups:
+        rest = [g for g in members if g.id not in ids]
+        if rest and not take(rest):
+            for guest in sorted(rest, key=by_points):
+                take([guest])
+    return [g.id for g in event.guests if g.id not in ids]
 
 
 # ---- groups ----
@@ -84,6 +163,8 @@ def match_group(event: Event, text: str) -> str | None:
 
 def as_guest(event: Event, request: Mapping[str, Any]) -> Guest:
     """The guest a request becomes once seated, in the group they came with."""
+    if request.get("guestId"):  # a standing guest: already on the list, in their own group
+        return event.guest_by_id()[request["guestId"]]
     text = request["group"]
     party = (match_group(event, text) or text) if text else SOLO + guest_id(request)
     return Guest(guest_id(request), request["name"], party, request["age"], uses_wheelchair=request["wheelchair"])
@@ -108,7 +189,9 @@ def rank(
     placed = {g.id for g in event.guests}
     ranked = []
     for r in requests:
-        if guest_id(r) in placed:
+        gid = guest_id(r)
+        # Seated, or (for a request) already made a guest. A standing guest is on the list but has no seat.
+        if gid in assignments or (gid in placed and not r.get("guestId")):
             continue
         guest = as_guest(event, r)
         at = group_tables(event, assignments, guest)
@@ -164,7 +247,8 @@ def fill_table(
         else:
             break
         seats -= guest.seats
-        event.guests.append(guest)
+        if not request.get("guestId"):
+            event.guests.append(guest)
         now[guest.id] = table_id
         chosen.append((request, guest, why))
     return chosen

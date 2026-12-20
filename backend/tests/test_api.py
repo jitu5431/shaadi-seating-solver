@@ -222,8 +222,8 @@ def test_solve_defaults(svc, stub):
         ({"seconds": 61}, "seconds must be a number from 0 to 60."),
         ({"seconds": "5"}, "seconds must be a number from 0 to 60."),
         ({"seed": -1}, "seed must be a whole number from 0 to 2147483647."),
-        ({"attempt": 2}, "Unknown field: attempt. Allowed: attempts, seconds, seed, keepGroups."),
-        ({"x": 1, "y": 2}, "Unknown fields: x, y. Allowed: attempts, seconds, seed, keepGroups."),
+        ({"attempt": 2}, "Unknown field: attempt. Allowed: attempts, seconds, seed, keepGroups, allowStanding."),
+        ({"x": 1, "y": 2}, "Unknown fields: x, y. Allowed: attempts, seconds, seed, keepGroups, allowStanding."),
         ([1, 2], "The request body must be a JSON object."),
     ],
 )

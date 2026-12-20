@@ -362,3 +362,80 @@ def test_email_goes_through_ses_only_when_set_up():
     assert client.sent["FromEmailAddress"] == "hosts@example.com" and client.sent["Destination"] == {"ToAddresses": ["a@b.com"]}
     client.fail = True
     assert notifier.send("a@b.com", "s", "t") == "failed"
+
+
+# ---- too few seats: some people stand ----
+
+
+def standing_board(guests: list[dict[str, Any]], *floors: tuple[bool, list[dict[str, Any]]]) -> dict[str, Any]:
+    board = wedding(*floors)
+    path = f"/events/{board['eventId']}"
+    ok("POST", f"{path}/guests", {"guests": guests})
+    run = ok("POST", f"{path}/solve", {"attempts": 1, "seconds": 0.2, "keepGroups": True, "allowStanding": True})
+    assert ok("GET", f"/executions/{run['executionId']}")["status"] == "SUCCEEDED"
+    return ok("GET", f"{path}/board")
+
+
+def test_too_few_seats_without_standing_still_fails_and_says_why(svc):
+    board = wedding((True, [table("T1", 2)]))
+    path = f"/events/{board['eventId']}"
+    ok("POST", f"{path}/guests", {"guests": [person("A"), person("B"), person("C")]})
+    run = ok("POST", f"{path}/solve", {"attempts": 1, "seconds": 0.2, "keepGroups": True})
+    done = ok("GET", f"/executions/{run['executionId']}")
+    assert done["status"] == "FAILED" and "Not enough seats" in done["error"]
+
+
+def test_with_too_few_seats_elders_and_wheelchair_users_sit_and_the_youngest_stand(svc):
+    guests = [
+        person("Dadi", 82, "Sharma"),
+        person("Kid", 8, "Sharma"),
+        person("Mama", 40, "Sharma"),
+        person("Chair", 35, "Verma", wheelchair=True),
+        person("Teen", 15, "Verma"),
+        person("Solo", 25),
+    ]
+    # 4 seats: the wheelchair takes 2, Dadi 1; the Sharmas' last seat goes to Mama, not Kid.
+    board = standing_board(guests, (True, [table("T1", 2), table("T2", 2, x=30)]))
+    seated = {g["name"] for g in board["guests"] if g["id"] in board["assignments"]}
+    standing = {s["name"] for s in board["standing"]}
+    assert seated == {"Dadi", "Chair", "Mama"}
+    assert standing == {"Kid", "Teen", "Solo"}
+    assert board["seats"] == {"total": 4, "used": 4}
+    assert all(s["points"] >= 0 and s["why"] for s in board["standing"])
+
+
+def test_a_freed_seat_goes_to_a_standing_guest_when_they_rank_first(svc):
+    guests = [person("A", 30), person("B", 30), person("Nani", 75), person("Late", 20)]
+    board = standing_board(guests, (True, [table("T1", 3)]))
+    assert [s["name"] for s in board["standing"]] == ["Late"]
+    ask(board, "Asker", 19)  # outranked by the standing guest (20 points, invited first)
+    after = free(board, "A")
+    assert after["filled"] == [{"name": "Late", "tableId": "T1", "why": ["Age 20"], "notice": "standing"}]
+    assert after["standing"] == []
+    assert {g["name"] for g in after["guests"] if after["assignments"].get(g["id"]) == "T1"} == {"B", "Nani", "Late"}
+    assert [(r["name"], r["status"]) for r in after["requests"]] == [("Asker", "waiting")]
+    assert svc.notifier.mail == []  # standing guests are at the venue: no email
+
+
+def test_a_request_that_outranks_the_standing_guests_gets_the_seat(svc):
+    board = standing_board([person("A", 30), person("B", 30), person("Late", 20)], (True, [table("T1", 2)]))
+    ask(board, "Old", 80)
+    after = free(board, "A")
+    assert [f["name"] for f in after["filled"]] == ["Old"]
+    assert [s["name"] for s in after["standing"]] == ["Late"]
+
+
+def test_a_standing_guest_has_no_seat_to_free(svc):
+    board = standing_board([person("A"), person("B")], (True, [table("T1", 1)]))
+    who = board["standing"][0]["id"]
+    status, answer = send("POST", f"/events/{board['eventId']}/seats/free", {"guestId": who})
+    assert status == 404 and "standing" in answer["error"]["message"]
+
+
+def test_choose_standing_is_deterministic_and_empty_when_everyone_fits():
+    tables = [Table("T1", 4)]
+    fits = Event([Guest("G1", "A", "P1", 30), Guest("G2", "B", "P1", 30)], tables)
+    assert desk.choose_standing(fits) == []
+    crowded = Event([Guest(f"G{i}", f"N{i}", f"P{i % 2}", 20 + i) for i in range(7)], tables)
+    first = desk.choose_standing(crowded)
+    assert first == desk.choose_standing(crowded) and len(first) == 3

@@ -90,7 +90,7 @@ cd "$ROOT/backend"
 sam build
 sam deploy --stack-name "$STACK" --region "$REGION" --resolve-s3 --capabilities CAPABILITY_IAM \
   --no-confirm-changeset --no-disable-rollback --no-fail-on-empty-changeset \
-  --parameter-overrides "AllowedOrigin=$ORIGIN" "MailFrom=${MAIL_FROM:-}"
+  --parameter-overrides "AllowedOrigin=$ORIGIN" ${MAIL_FROM:+"MailFrom=$MAIL_FROM"}
 API=$(aws cloudformation describe-stacks --stack-name "$STACK" \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
 echo "API: $API"

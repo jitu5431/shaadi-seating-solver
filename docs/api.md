@@ -288,6 +288,7 @@ GET /executions/solve-342ce919f8e74968a672e0ec577b88b8
   "result": {
     "version": 1,
     "score": 104,
+    "standing": 0,
     "bestAttempt": 0,
     "attempts": [
       {
@@ -434,7 +435,8 @@ GET /events/demo/plans/latest
     "solve_seconds": 0.941
   },
   "reasons": [],
-  "assignments": {"G001": "T02", "G002": "T26", "G003": "T26"}
+  "assignments": {"G001": "T02", "G002": "T26", "G003": "T26"},
+  "standing": []
 }
 ```
 
@@ -894,6 +896,7 @@ Content-Type: application/json
     "used": 0
   },
   "requests": [],
+  "standing": [],
   "filled": []
 }
 ```
@@ -961,6 +964,7 @@ Content-Type: application/json
     "used": 0
   },
   "requests": [],
+  "standing": [],
   "filled": []
 }
 ```
@@ -1028,6 +1032,7 @@ Content-Type: application/json
     "used": 0
   },
   "requests": [],
+  "standing": [],
   "filled": []
 }
 ```
@@ -1167,6 +1172,7 @@ GET /events/session-11b4a2fc428784d7729ae38c/board
       "message": null
     }
   ],
+  "standing": [],
   "filled": []
 }
 ```

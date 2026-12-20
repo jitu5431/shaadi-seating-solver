@@ -2,30 +2,33 @@
 
 ## The problem
 
-A winter wedding: 400 guests, 46 tables, a cold hall. Grandparents must stay out of the draught, wheelchair users need step-free tables, two feuding uncles must sit apart, and families want to stay together. Warm seats are scarce: the elders' families need 69 and there are 60. Then, as dinner starts, a family RSVPs late.
+Seating a big Indian wedding is a puzzle. Families want to sit together, grandparents need warm tables near the food, wheelchair users can only reach some floors, and the venue is never a simple grid: it has floors, a stage, a dance floor and eating areas. Then, on the day, some guests do not come while others are still asking for a seat. Someone has to decide, fairly and fast, who gets each freed seat, and tell them.
 
 ## The build
 
-A greedy pass seats the hardest families first. Simulated annealing then improves the plan, scoring each change only at the tables it touches. Hard rules are never broken, and an independent validator checks every plan before it is saved. A late family is kept at one table, or two neighbouring ones, moving at most six seated guests: only whole families without elders or wheelchair users move, in chains if needed. A React page shows the hall, the plan's quality and a before-and-after comparison. On AWS, the sample's plan scores 104, equal to the organiser's independent exact check, and seating the late Sharma family moves 3 guests (99.25% unchanged).
+The page has four tabs. **Venue:** the hosts draw their own venue, up to six floors, with round or long tables, eating areas, a stage, a dance floor and stairs or a lift, by dragging. **Guests:** name, age, the group they came with, and whether they use a wheelchair. **Seating:** one button seats everyone. Groups stay at one table, wheelchair users go only to floors they can reach, and elders get the tables kept for them. **Requests:** the hosts share a link, people ask for a seat and say who they came with, and the hosts see them in priority order: age in points, +30 for a wheelchair user, +25 when their group is already seated (for a freed seat, at that very table), then whoever asked first. When a guest does not come, the seat goes to the first person in line who fits it, and they are told by email; WhatsApp is one tap.
+
+Underneath, a greedy pass seats the hardest groups first and simulated annealing improves the plan. Hard rules are never broken, and an independent validator checks every plan before it is saved.
 
 ## Where AWS fits
 
-One AWS SAM template deploys the backend to ap-south-1 (Mumbai), as the stack `shaadi-seating-solver`.
-AWS Amplify Hosting serves the page at https://main.dlbdqziec6e2c.amplifyapp.com (built from this repository and uploaded as a manual deployment).
-Its Amazon API Gateway HTTP API accepts only that origin, throttles every route and requires IAM signatures for seeding: an unsigned seed gets 403, another origin gets no CORS header, and bursts of new copies get 429.
-Python 3.12 Lambda functions on arm64 serve the routes and run the workflow steps.
-Each solve starts an AWS Step Functions execution whose Map state runs four seeded solver attempts as parallel Lambda invocations and keeps the best: in the execution history all four iterations start in the same millisecond.
-From the click to a finished plan took about 4 seconds warm and 13 seconds cold, and each attempt ran for about 1.4 to 1.8 seconds on Lambda.
-Five on-demand DynamoDB tables keep every plan version, and CloudWatch Logs gets JSON lines without guest data, kept for 7 days.
+One AWS SAM template deploys everything to ap-south-1 (Mumbai), as the stack `shaadi-seating-solver`.
+AWS Amplify Hosting serves the page at https://main.dlbdqziec6e2c.amplifyapp.com.
+An Amazon API Gateway HTTP API accepts only that origin and throttles every route.
+Python 3.12 Lambda functions on arm64 serve the routes and run the solver.
+"Seat everyone" starts an AWS Step Functions execution whose Map state runs four seeded solver attempts as parallel Lambda invocations and keeps the best: in the execution history all four start in the same millisecond. A seating that cannot be done fails with a readable reason, and the previous plan is kept.
+Six on-demand Amazon DynamoDB tables keep the venue, guests, plans and seat requests; every wedding expires after 7 days. Amazon SES emails people their seat once a sender address is verified.
+CloudWatch Logs gets JSON lines without guest data, kept for 7 days.
+The project's five browser tests pass against the live AWS site: drawing a venue, seating sample guests, giving a freed seat to the first in line, a venue that is too small, and a phone screen. On AWS a solve took about 10 seconds the first time (cold start) and about 1 second after that.
 
 ## What was built during the event
 
-All of it, from the first commit on 19 December 2026: the solver, the late-RSVP repair, the API, the SAM template, the state machines, the React page, the tests and the documents. The stack was deployed on 20 December 2026. Deploying found one bug that local tests could not: two read routes lacked an IAM permission. It was fixed the same day, with a regression test.
+All of it, from the first commit on 19 December 2026: the solver, the API, the SAM template, the state machines, the page, the tests and the documents. The first version, for one fixed 400-guest hall, was deployed and checked on AWS on 20 December 2026; the four-tab page replaced it the same day and was deployed and checked again.
 
 ## AI tools used
 
-Claude Code (Claude Opus 5.5) wrote part of the code. The Claude chat app (claude.ai) helped me choose the project and plan the steps.
+Claude Code (Claude Opus 5.5) wrote part of the code. The Claude chat app (claude.ai) helped choose the project and plan the steps.
 
 ## Limitations
 
-The solver is a heuristic with no optimality guarantee, and the 104 benchmark exists only for the sample. A cold start adds about 9 seconds to the first solve. One venue model, the built-in sample only, no sign-in.
+The solver is a heuristic with no optimality guarantee. WhatsApp messages are not sent automatically: that needs a WhatsApp Business account. Emails need a sender verified in Amazon SES, and a new AWS account can only email verified addresses until AWS lifts the SES sandbox. There are no accounts: whoever has the hosts' page link can edit the plan, and a wedding is kept for 7 days.

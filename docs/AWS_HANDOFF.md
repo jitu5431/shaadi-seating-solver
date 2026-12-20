@@ -4,6 +4,17 @@ The project is built and tested offline (see "Offline mode" in `CLAUDE.md`). Thi
 
 **Status (20 December 2026): deployed and checked on AWS.** The results are in "Checked on AWS" just below. The boxes further down are the original checklist.
 
+## The four-tab app, checked on AWS (20 December 2026, evening)
+
+Deployed with `scripts/deploy_aws.sh` to the same stack and Amplify app, without `MAIL_FROM` (emails off; WhatsApp links work). The update added the `shaadi-desk` table and the `shaadi-desk` function.
+
+| Check | Result on AWS |
+|---|---|
+| Deploy | `sam deploy` passed after one fix: the script passed an empty `MailFrom=`, which SAM rejects. It now passes `MailFrom` only when `MAIL_FROM` is set. |
+| Browser tests | `frontend/e2e/desk.spec.ts`, all 5, against `https://main.dlbdqziec6e2c.amplifyapp.com`: pass, no retries (31.8 s). |
+| Step Functions | Each "Seat everyone" is a `shaadi-solve` execution with `keepGroups`; its 4 Map iterations start in the same millisecond. About 10 s cold, 0.9 s warm. |
+| Failure path | Too few seats: FAILED with "Not enough seats: ... Add at least 1 seat.", and the plan is unchanged. |
+
 ## Checked on AWS (20 December 2026)
 
 Stack `shaadi-seating-solver` in ap-south-1. API `https://kd39zor05i.execute-api.ap-south-1.amazonaws.com`. Page `https://main.dlbdqziec6e2c.amplifyapp.com` (Amplify Hosting, manual deployment of `frontend/dist`: the Amplify app is not connected to GitHub, because the deploying account has no admin rights on the repository).

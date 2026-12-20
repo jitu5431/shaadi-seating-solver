@@ -114,15 +114,25 @@ test('a freed seat goes to the first in line, who sees it on their own page', as
   await expect(older.getByText('Table 1')).toBeVisible();
 });
 
-test('too few seats: the page says what is wrong and nothing is lost', async ({ page }) => {
+test('too few seats: elders sit first, the youngest stand, and a freed seat goes to them', async ({ page }) => {
   await create(page, 'Draw my own');
-  await paste(page, Array.from({ length: 9 }, (_, i) => `Guest ${i}, 30`).join('\n'));
+  // 8 seats for 9 guests: Guest 0 (20) is the youngest, Guest 8 (80) an elder.
+  await paste(page, Array.from({ length: 9 }, (_, i) => `Guest ${i}, ${20 + 5 * i + (i === 8 ? 20 : 0)}`).join('\n'));
   await expect(page.getByText('Add 1 more seats in Venue.')).toBeVisible();
   await tab(page, 'Seating');
   await page.getByRole('button', { name: 'Arrange everyone' }).click();
-  await expect(page.getByRole('alert')).toContainText('cannot be seated');
-  await tab(page, 'Guests');
-  await expect(page.getByRole('button', { name: 'Saved' })).toBeVisible();
+  await expect(page.getByText(/1 guest stands for now/)).toBeVisible();
+  const standing = page.getByRole('list', { name: 'Standing guests' });
+  await expect(standing.getByRole('listitem')).toHaveCount(1);
+  await expect(standing).toContainText('Guest 0');
+  await expect(page.getByText('8 guests seated, 1 standing')).toBeVisible();
+  // Someone does not come: the standing guest takes the seat.
+  await page.getByLabel('Find a guest or group').fill('Guest 5');
+  await page.getByRole('button', { name: /^Guest 5, / }).click();
+  await page.getByRole('button', { name: 'Guest 5 is not coming' }).click();
+  await page.getByRole('button', { name: 'Yes, free it' }).click();
+  await expect(page.getByText(/Guest 0 now has/)).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Standing guests' })).toHaveCount(0);
 });
 
 test('fits a phone', async ({ page }) => {
