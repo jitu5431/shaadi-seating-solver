@@ -53,7 +53,7 @@ from shaadi.ports import session_expiry
 
 DONE, FAILED, REFUSED = 0, 1, 2
 EVENT_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
-# What the restored sample must look like (CLAUDE.md, "Venue and sample data").
+# What the restored sample must look like (docs/DESIGN.md, "Venue and sample data").
 EXPECTED = {
     "guests": 400,
     "parties": 110,

@@ -25,7 +25,7 @@ plan to the attempts table and returns only {attemptId, score, metrics}.
 Each attempt is an independent seeded run: attempt i uses seed + i, so a workflow
 gives the same plan for the same input. The best attempt wins:
 
-* solve: lowest total penalty, then the tie-breakers in CLAUDE.md: fewer split
+* solve: lowest total penalty, then the tie-breakers in docs/DESIGN.md: fewer split
   families, more wheelchair-using elders at warm tables, more elders at warm
   tables, a shorter split distance, and the attempt number last.
 * rsvp: fewest elders and wheelchair users moved, then the late party kept at one

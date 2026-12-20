@@ -1,7 +1,7 @@
 """Late-RSVP repair edge cases: a party that fits no free table, a party larger than any
 table, and many late RSVPs in a row until the hall is full.
 
-What must hold every time (CLAUDE.md, "Late RSVP replanning"): the repaired plan keeps
+What must hold every time (docs/DESIGN.md, "Late RSVP replanning"): the repaired plan keeps
 every hard rule, elders and wheelchair users stay put when there is another way, no
 existing family is split to make room, and a request that cannot be met leaves the
 previous plan as it was, with the reason.

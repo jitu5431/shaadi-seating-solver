@@ -1,6 +1,6 @@
 # AWS handoff checklist
 
-The project is built and tested offline (see "Offline mode" in `CLAUDE.md`). This file lists every check that only real AWS can answer, so the AWS step goes quickly once the keys arrive.
+The project is built and tested offline. This file lists every check that only real AWS can answer, so the AWS step goes quickly once the keys arrive.
 
 **Status (20 December 2026): deployed and checked on AWS.** The results are in "Checked on AWS" just below. The boxes further down are the original checklist.
 
@@ -45,7 +45,7 @@ Still to do by hand: the demo video (section 7). Section 0 is offline work: a ti
 Who does each item:
 
 - **(you)**: a manual step for you, in the AWS console or your terminal.
-- **(Claude)**: Claude runs it, but only after you say so. Anything that creates or deletes AWS resources also needs your explicit approval first.
+- **(deployer)**: whoever deploys runs it, but only after you say so. Anything that creates or deletes AWS resources also needs your explicit approval first.
 
 ## What the offline tests already cover, and what still needs AWS
 
@@ -143,7 +143,7 @@ Offline, with telemetry off; nothing called AWS.
   aws configure get region             # expect ap-south-1
   ```
 
-## 2. Deploy (Claude, after you write "deploy approved")
+## 2. Deploy (deployer, after you write "deploy approved")
 
 - [ ] **D1.** `sam validate --lint`. This already passes offline (`scripts/validate_infra.sh`); run it again just before deploying.
 - [ ] **D2.** `sam build`. This also passes offline.
@@ -159,7 +159,7 @@ Offline, with telemetry off; nothing called AWS.
 - [ ] **D4.** Read `samconfig.toml` to make sure it holds no secrets, then commit it. It also keeps `AllowedOrigin` among its `parameter_overrides`; F3 changes it.
 - [ ] **D5.** Note the `ApiUrl` output. The checks below use `API=<that URL>`.
 
-## 3. The live API and its state machines (Claude)
+## 3. The live API and its state machines (deployer)
 
 - [ ] **L1.** `curl -s $API/health`: 200, with `"store": "dynamodb"` and `"workflow": "aws"`.
 - [ ] **L2.** Seeding needs IAM. `curl -s -X POST $API/events/demo/seed` without a signature: 403 from API Gateway. Signed with your own credentials (curl 7.75 or later signs requests itself):
@@ -191,7 +191,7 @@ Offline, with telemetry off; nothing called AWS.
 - [ ] **L15.** The failure path. For L11's execution, `aws stepfunctions describe-execution` shows status `FAILED` with `error` and `cause`; `GET /executions/<id>` shows the cause's readable message, not its JSON; the history ends in WorkflowFailed.
 - [ ] **L16.** The attempt function (1,792 MB, 120 s timeout) is fast enough. Solve with `{"attempts": 8, "seconds": 60}`, the API's maximum: every attempt finishes well inside 120 s. Record each attempt's `solve_seconds` and `stopped_by`. On this machine 5 seconds of budget (1,250,000 iterations) took about 0.9 s.
 
-## 4. In the console (you, or Claude with the read-only CLI)
+## 4. In the console (you, or deployer with the read-only CLI)
 
 - [ ] **C1.** DynamoDB: 5 tables, all on-demand.
   - For `demo` (seeded in L2): 400 guests, 46 tables, 1 rule and no plan. On AWS the shared event is read-only (L3b), so the runs below are on `$EVENT`.
@@ -204,7 +204,7 @@ Offline, with telemetry off; nothing called AWS.
 - [ ] **C5.** IAM: each function role has only the table and state machine access the template gives it. The state machine roles can invoke only their four `shaadi-step-*` functions.
 - [ ] **C6.** CloudWatch Logs: every function writes to the log group `/shaadi-seating-solver/functions`, kept for 7 days (`FunctionLogs` in `template.yaml`). The lines are JSON, with no guest names, request bodies, headers or credentials. The state machines have no logging configuration; their execution history stays in Step Functions.
 
-## 5. Frontend on Amplify Hosting (you, then Claude)
+## 5. Frontend on Amplify Hosting (you, then deployer)
 
 The build settings are in the repository: `amplify.yml` at the repository root, which Amplify reads when it builds.
 
@@ -245,7 +245,7 @@ How the public demo is protected (built in Step 10; each still to check on AWS):
 - [ ] **Throttling.** 20 requests a second (bursts of 40) per route; seed, sessions, solve and RSVP each 1 a second (bursts of 2). An HTTP API cannot use AWS WAF directly (REST APIs can), so these limits and the budget alert (A4) are what stop abuse. Check them on AWS (C4, L10). Throttling is not authentication.
 - [ ] **No secrets in the frontend.** The page calls the API with no key or token, and none must be added to a `VITE_` variable.
 
-## 6. Security and cost (you decide; Claude applies)
+## 6. Security and cost (you decide; deployer applies)
 
 - [ ] **S1.** Decided and built in Step 10: the seed route needs IAM (L2), and visitors get their own copies (L3b). Still open: whether to seed the shared `demo` event at all on AWS. The page never uses it on the public demo; it is useful only for the L-checks.
 - [ ] **S2.** After the demo, check the costs (Billing, then Cost Explorer) and that the budget alert has not fired.

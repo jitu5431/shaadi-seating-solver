@@ -1,6 +1,6 @@
-# CLAUDE.md: Shaadi Seating Solver
+# Design notes
 
-Guidance for Claude Code, and for anyone else, working in this repository. The decisions below are final (agreed 19 December 2026). Follow them in every step.
+The rules the solver, the late RSVP repair and the app follow.
 
 ## Project
 
@@ -15,7 +15,7 @@ It seats 400 guests at a winter wedding:
 - Warm tables are scarce, so elders get them first.
 - A family that RSVPs late is kept together (one table, or two neighbouring tables) with few already-seated guests moved.
 
-## The app (changed 20 December 2026, at the user's request)
+## The app (changed 20 December 2026)
 
 The page is for any wedding, not only the sample. It has four tabs and nothing else: Venue (draw floors, tables, eating areas), Guests, Seating and Requests. Keep it simple: no scores, metrics or solver details on the page. Where this differs from the sections below, this section wins; they still govern the solver and the sample.
 
@@ -23,17 +23,6 @@ The page is for any wedding, not only the sample. It has four tabs and nothing e
 - Priority: age, +30 wheelchair, +25 group already seated, then whoever asked first. Only people without a seat are ranked.
 - The page solves with `keepGroups`, so a group is split only when no table can hold it.
 - The join code is public; the event id is the hosts' private link. Never show the event id on a `/join` route.
-
-## Hackathon rules
-
-Breaking any of these can disqualify the entry.
-
-- **New work only.** Everything here is built during the event.
-- **Commit history must match the event dates, 17 to 20 December 2026.**
-- **No copied code without credit and a licence that allows its use.** Do not fork or copy other repositories.
-- **The GitHub repo must be public.**
-- **The project must use AWS, and the demo video must show it.** A feature that only appears in the writeup does not count.
-- **The writeup must list the AI tools used** (Claude Code).
 
 ## Architecture decisions
 
@@ -159,26 +148,3 @@ Use 104 as the quality target:
 - **Logs.** One JSON line per request and per workflow step, with only the fields allowed in `backend/src/shaadi/logs.py`. Never log bodies, guest names, ages or mobility, headers, credentials, tokens or invitation links, and never log inside the optimisation loops.
 - **Demo reset.** `scripts/reset_demo.py` resets one event in DynamoDB Local only. It refuses any other endpoint, never creates or deletes tables, and leaves other events alone.
 - Report only measured numbers; never hard-code demo metrics.
-
-## Commit rules
-
-- Make small commits with conventional messages: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`.
-- **Never rewrite or backdate history**: no amend, rebase, squash or force push. Fix a mistake with a new commit.
-- **Never commit secrets**: no AWS keys, `.env` files, tokens or personal invitation links.
-
-## Working rules
-
-- **Ask before creating or deleting any AWS resource.** That includes `sam deploy`, `sam delete` and any console or CLI change.
-- **When the user must do something manually** (console steps, `aws configure`, verification and so on), say so clearly and give the exact steps or commands.
-
-## Offline mode (in force until the user asks for the AWS step)
-
-The AWS keys may arrive late, so the whole system is built and tested locally first.
-
-- **Work offline.** Do not call AWS, do not run `sam deploy` or any other command that creates cloud resources, and do not claim that anything works on AWS until it has been tested on AWS.
-- **Local stand-ins are fine.** moto, DynamoDB Local and the SAM CLI's local commands run on this machine and never touch an AWS account.
-- **"Ready" means** the backend, frontend, unit tests, integration tests and end-to-end tests all pass locally, and the system runs on local AWS-compatible tools (SAM CLI, DynamoDB Local) where possible.
-- **AWS-only checks go into `docs/AWS_HANDOFF.md`** as checklist items, so they can be finished quickly when the keys arrive.
-- **Deploying and testing on AWS** happen in a separate step, only when the user asks for it.
-- **GitHub is not affected.** Keep making small commits and pushing them to the public repo.
-- **Every other rule still applies:** new work only, honest history (never rewrite or backdate), no copied code without credit and a licence, no secrets in the repo, and clear instructions whenever the user must do something manually.

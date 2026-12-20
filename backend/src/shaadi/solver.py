@@ -6,7 +6,7 @@ users only at accessible tables, apart pairs at different tables, and no elder a
 a draughty table (standard mode). A move that would break one is rejected before
 it is scored; nothing is merely penalised.
 
-Soft objective, lower is better (formulas in config.Weights and CLAUDE.md):
+Soft objective, lower is better (formulas in config.Weights and docs/DESIGN.md):
 
     elder warmth + party split + seat imbalance
 
@@ -20,7 +20,7 @@ Soft objective, lower is better (formulas in config.Weights and CLAUDE.md):
    at another table, which includes the plain 1-for-1 party swap); Metropolis
    acceptance; geometric cooling. Each move is scored by its delta alone, which
    touches at most a few tables.
-3. The best plan seen (ties broken in the order CLAUDE.md gives) is checked by
+3. The best plan seen (ties broken in the order docs/DESIGN.md gives) is checked by
    the independent validator in evaluate.py and returned.
 
 Determinism: annealing runs a planned number of iterations derived from the time

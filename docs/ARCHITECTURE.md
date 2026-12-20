@@ -72,7 +72,7 @@ Both state machines (`shaadi-solve`, `shaadi-repair`) are Standard workflows wit
 
 1. **ValidateAndPrepare** loads the event (for an RSVP, also the latest plan and the late party, given new ids), checks it, and plans the attempts: attempt *i* uses seed + *i*.
 2. **SolveAttempts**, a Map state with `MaxConcurrency` 8, runs **RunAttempt** once per attempt. Each attempt writes its full plan to `shaadi-attempts` and returns only `{attemptId, score, metrics}`, because Step Functions passes at most 256 KB between states.
-3. **SelectBest** picks the winner. For a solve: the lowest total penalty, then the tie-breakers in `CLAUDE.md`. For an RSVP: the fewest protected guests moved, then the late party kept together, then the fewest guests moved, then the penalty.
+3. **SelectBest** picks the winner. For a solve: the lowest total penalty, then the tie-breakers in `DESIGN.md`. For an RSVP: the fewest protected guests moved, then the late party kept together, then the fewest guests moved, then the penalty.
 4. **SavePlan** checks the winning plan with the independent validator and saves it as the next plan version. An invalid plan is never saved. If no attempt found a plan, the run fails with the reason and the previous plan stays.
 
 Lambda service errors are retried. Any other error ends in the Fail state `WorkflowFailed`, which keeps the step's readable message. Each run stops after 900 s. The attempt function has 1,792 MB and a 120 s timeout; the API functions have 256 MB and 29 s. A solve asks for 4 attempts of 5 s, and an RSVP for 2 of 3 s. The API accepts 1 to 8 attempts of 0 to 60 s.
