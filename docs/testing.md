@@ -85,7 +85,9 @@ One test for each bug found so far.
 | A wait under a second was reported as "after 0 s". | `App.test.tsx`: "stops waiting after a while, says the run may still finish, and checks it on request" |
 | The comparison's caption did not say what its shares were out of. | `ComparisonPanel.test.tsx`: "leads with the share of existing seating preserved, computed from the two plans" |
 | The hall map's "Accessible" key was invisible (an undefined colour variable). | `e2e/layout.spec.ts`: "the hall map key shows the accessible-table ring" |
-| The quality tiles left an empty column at 1440 px, squeezing "400 of 400" onto two lines. | `e2e/layout.spec.ts`: "the seating quality tiles fill their row on a wide screen" |
-| In the RSVP form, the age box was too wide and Remove did not sit at the end of each guest's row. | `e2e/layout.spec.ts`: "the late RSVP form keeps each guest on one line, with Remove at the end" |
+| The quality tiles left an empty column at 1440 px, squeezing "400 of 400" onto two lines. Found by CI: in Linux's wider default font (DejaVu Sans) it was on two lines again, and on macOS too at 1366 and 1280 px. | `e2e/layout.spec.ts`: "the seating quality tiles fill one row, each value on one line, in any font" |
+| In the RSVP form, the age box was too wide and Remove did not sit at the end of each guest's row. Found by CI: in Linux's wider font, Remove still moved to a line of its own, because the row fitted with only 2 px to spare. | `e2e/layout.spec.ts`: "the late RSVP form keeps each guest on one line, with Remove at the end, in any font" |
+
+Those two tests check the three desktop sizes in the page's own font and then in a wide one: Verdana, or DejaVu Sans where Verdana is missing. A layout that fits only macOS's system font therefore fails on a Mac too, not just in CI.
 
 `e2e/layout.spec.ts` also checks that no page scrolls sideways at the five sizes the UI was reviewed at (1440, 1366, 1280, 768 and 390 px wide), with a plan and a late RSVP on screen.
