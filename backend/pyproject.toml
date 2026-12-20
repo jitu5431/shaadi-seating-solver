@@ -5,6 +5,7 @@
 #   python3.12 -m venv .venv
 #   .venv/bin/pip install -r requirements-dev.txt     # pytest, plus this package in editable mode
 #   .venv/bin/pytest
+#   .venv/bin/pytest --cov=shaadi --cov-report=term-missing     # coverage of backend/src
 #
 # Then, from the repo root:
 #   backend/.venv/bin/python -m shaadi.cli solve data/sample_event.json --seed 1 --seconds 20
@@ -30,3 +31,8 @@ shaadi = ["data/*.json"]
 testpaths = ["tests"]
 # src/ holds the shaadi package; ../scripts holds the sample-event generator.
 pythonpath = ["src", "../scripts"]
+
+[tool.coverage.run]
+# sys.monitoring (Python 3.12+) measures the solver's hot loops far faster than the
+# default tracer: about 20 s for the whole suite instead of over 3 minutes.
+core = "sysmon"

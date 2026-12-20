@@ -353,3 +353,44 @@ def test_solve_then_rsvp_on_the_sample(sample_store):
     assert v2["diff"]["moved_count"] <= 3 and v2["metrics"]["protected_moved"] == 0
     assert {a["guest"] for a in v2["diff"]["added"]} == {"G401", "G402", "G403", "G404", "G405"}
     print(f"sample rsvp: {v2['diff']['moved_count']} seated guests moved by {v2['stage']}, penalty {v2['score']}")
+
+
+# ---- the last few failure paths ----
+
+
+def test_an_rsvp_plan_that_breaks_a_hard_rule_is_never_saved(store):
+    runner_for(store).start_solve("demo", SOLVE)
+    job = workflow.prepare_rsvp(store, "demo", RSVP)
+    best = {"attempt": 0, "stage": "direct insertion", "status": "repaired", "score": 0, "metrics": {},
+            "reasons": [], "assignments": dict(job.base["assignments"])}  # the new guests have no table
+    with pytest.raises(WorkflowError, match="breaks a hard rule, so it was not saved"):
+        workflow.save_rsvp(store, "demo", "rsvp-x", job, best, [best])
+    assert store.latest_plan("demo")["version"] == 1 and len(store.load_event("demo").guests) == 8
+
+
+def test_a_lost_final_status_is_logged_and_the_run_still_ends(store, monkeypatch, caplog):
+    runner = runner_for(store)
+    real_put = store.put_execution
+
+    def flaky(record):
+        if record["status"] != "RUNNING":
+            raise OSError("store unreachable")
+        real_put(record)
+
+    monkeypatch.setattr(store, "put_execution", flaky)
+    with caplog.at_level(logging.ERROR):
+        started = runner.start_solve("demo", SOLVE)
+    assert "Could not save the final state" in caplog.text
+    assert store.get_execution(started["executionId"])["status"] == "RUNNING"  # what a poller would keep seeing
+    assert runner._threads == {}
+
+
+def test_execution_ids_and_times():
+    from datetime import datetime
+
+    from shaadi.ports import EXECUTION_ID, iso, new_execution_id
+
+    assert EXECUTION_ID.fullmatch(new_execution_id("rsvp"))
+    with pytest.raises(ValueError, match="Unknown workflow kind"):
+        new_execution_id("deploy")
+    assert iso(datetime(2026, 12, 20, 18, 30)) == "2026-12-20T18:30:00Z"  # a naive time is taken as UTC
