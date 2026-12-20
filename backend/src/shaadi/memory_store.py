@@ -83,7 +83,9 @@ class InMemoryStore:
                 guests = list(event.guests)
                 guests[first_position:first_position] = list(new_guests)
                 self._events[event_id] = Event(guests=guests, tables=list(event.tables), rules=list(event.rules))
-            plans[version] = {**stored, "eventId": event_id, "version": version}
+            stored.pop("eventId", None)
+            stored.pop("version", None)
+            plans[version] = {"eventId": event_id, "version": version, **stored}
             return version
 
     def latest_plan(self, event_id: str) -> Item | None:
