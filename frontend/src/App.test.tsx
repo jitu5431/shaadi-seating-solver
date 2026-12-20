@@ -293,7 +293,8 @@ describe('App: when the page cannot tell how a run ended', () => {
     await sendExampleRsvp(user);
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByRole('heading')).toHaveTextContent('Still waiting for the run');
-    expect(alert).toHaveTextContent('so the page stopped waiting');
+    // A regression: a wait under a second was rounded to "after 0 s".
+    expect(alert).toHaveTextContent('The run was still going after 60 ms, so the page stopped waiting.');
     expect(alert).not.toHaveTextContent('could not be seated');
 
     server.reply(RSVP_RUN, example('rsvp-done'));

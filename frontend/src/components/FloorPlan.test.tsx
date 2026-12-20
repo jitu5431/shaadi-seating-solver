@@ -121,6 +121,8 @@ describe('FloorPlan venue', () => {
     expect(screen.getByRole('list', { name: 'Tables, from the stage to the main entrance' })).toBeInTheDocument();
     expect(document.querySelector('.map-route')).not.toBeNull();
     expect(screen.getByRole('img', { name: /Hall map/ })).toHaveAccessibleDescription(/A step-free route runs from the main entrance/);
+    // A regression: the map's name included its whole description. The name is the title alone.
+    expect(screen.getByRole('img', { name: /Hall map/ })).toHaveAccessibleName('Hall map, to scale');
     unmount();
     solved();
     expect(document.querySelector('.map-route')).toBeNull();
@@ -234,6 +236,16 @@ describe('FloorPlan filters', () => {
     expect(ids('.chip:not([data-dimmed])')).toEqual(['G001', 'G401']);
     expect(document.querySelectorAll('.table-card, .chip').length).toBe(before);
     expect(screen.getByRole('radio', { name: /Moved guests/ })).toHaveAccessibleName('Moved guests 3');
+  });
+
+  it('marks only guests as moved or new, not the legend that explains the marks', () => {
+    // A regression: the legend's sample chips carried data-moved and data-new, so they were
+    // counted, and found by the filters, as if they were guests.
+    repaired();
+    expect(document.querySelector('.legend .legend-moved')).not.toBeNull();
+    expect(document.querySelector('.legend .legend-new')).not.toBeNull();
+    expect(ids('[data-moved]')).toEqual(['G199', 'G200', 'G201']);
+    expect(ids('[data-new]')).toEqual(['G401', 'G402', 'G403', 'G404', 'G405']);
   });
 });
 
