@@ -73,6 +73,8 @@ Today the same Lambda handlers run in `sam local start-api` against DynamoDB Loc
 
 ## How it works
 
+[![Shaadi Seating Solver optimisation pipeline for planning and on-the-day seat assignments](docs/images/optimisation-architecture.webp)](docs/images/optimisation-architecture.webp)
+
 ### The solver
 
 1. **Greedy start.** Families are seated in order of difficulty: those with the fewest legal tables first. Families with a wheelchair user come first, since they need one of the 5 step-free tables. Then families with an elder, who must not sit in the draught. Then everyone else, larger families first. Each whole family goes to the table where it adds the least cost, and accessible seats are kept for the people who need them. A family is split only if no table can hold it.
