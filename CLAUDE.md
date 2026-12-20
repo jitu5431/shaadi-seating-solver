@@ -138,7 +138,7 @@ Use 104 as the quality target:
 
 ## Commit rules
 
-- Make small commits with conventional messages: `feat:`, `fix:`, `docs:`, `chore:`, `test:`.
+- Make small commits with conventional messages: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`.
 - **Never rewrite or backdate history**: no amend, rebase, squash or force push. Fix a mistake with a new commit.
 - **Never commit secrets**: no AWS keys, `.env` files, tokens or personal invitation links.
 
@@ -146,3 +146,15 @@ Use 104 as the quality target:
 
 - **Ask before creating or deleting any AWS resource.** That includes `sam deploy`, `sam delete` and any console or CLI change.
 - **When the user must do something manually** (console steps, `aws configure`, verification and so on), say so clearly and give the exact steps or commands.
+
+## Offline mode (in force until the user asks for the AWS step)
+
+The AWS keys may arrive late, so the whole system is built and tested locally first.
+
+- **Work offline.** Do not call AWS, do not run `sam deploy` or any other command that creates cloud resources, and do not claim that anything works on AWS until it has been tested on AWS.
+- **Local stand-ins are fine.** moto, DynamoDB Local and the SAM CLI's local commands run on this machine and never touch an AWS account.
+- **"Ready" means** the backend, frontend, unit tests, integration tests and end-to-end tests all pass locally, and the system runs on local AWS-compatible tools (SAM CLI, DynamoDB Local) where possible.
+- **AWS-only checks go into `docs/AWS_HANDOFF.md`** as checklist items, so they can be finished quickly when the keys arrive.
+- **Deploying and testing on AWS** happen in a separate step, only when the user asks for it.
+- **GitHub is not affected.** Keep making small commits and pushing them to the public repo.
+- **Every other rule still applies:** new work only, honest history (never rewrite or backdate), no copied code without credit and a licence, no secrets in the repo, and clear instructions whenever the user must do something manually.
