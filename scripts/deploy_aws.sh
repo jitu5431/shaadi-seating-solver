@@ -74,10 +74,13 @@ say "Amplify app '$APP_NAME'"
 APP_ID=$(aws amplify list-apps --query "apps[?name=='$APP_NAME'].appId | [0]" --output text)
 if [ -z "$APP_ID" ] || [ "$APP_ID" = None ]; then
   APP_ID=$(aws amplify create-app --name "$APP_NAME" --platform WEB --query app.appId --output text)
-  aws amplify create-branch --app-id "$APP_ID" --branch-name main --stage PRODUCTION >/dev/null
   echo "created $APP_ID"
 else
   echo "reusing $APP_ID"
+fi
+# Checked every time: an earlier run may have stopped between the app and its branch.
+if [ -z "$(aws amplify list-branches --app-id "$APP_ID" --query "branches[?branchName=='main'].branchName" --output text)" ]; then
+  aws amplify create-branch --app-id "$APP_ID" --branch-name main --stage PRODUCTION >/dev/null
 fi
 ORIGIN="https://main.$APP_ID.amplifyapp.com"
 
