@@ -1572,6 +1572,11 @@ fieldset.guests {
   font-weight: 700;
   fill: var(--ink);
   text-anchor: middle;
+  /* A halo in the floor's colour, so the ring of the table behind a label never crosses it. */
+  stroke: var(--surface);
+  stroke-width: 0.7px;
+  stroke-linejoin: round;
+  paint-order: stroke;
 }
 
 .map-key {
