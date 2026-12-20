@@ -13,7 +13,7 @@ from shaadi.evaluate import verify_plan
 from shaadi.local_runner import LocalWorkflowRunner
 from shaadi.memory_store import InMemoryStore
 from shaadi.models import Event, Guest, Rule, Table, load_event
-from shaadi.ports import ConflictError
+from shaadi.ports import ConflictError, attempt_id
 from shaadi.workflow import WorkflowError, compare_plans, pick_best
 
 SAMPLE = Path(__file__).resolve().parents[2] / "data" / "sample_event.json"
@@ -72,10 +72,11 @@ def test_attempts_get_consecutive_seeds_and_planned_iterations():
     assert workflow.attempt_specs({"attempts": 1, "seconds": 5, "seed": 1})[0]["iterations"] is None
 
 
-def _attempt(i, score, status="solved", **metrics):
+def _attempt(i, score, **metrics):
+    """A RunAttempt summary: {attemptId, score, metrics}; score None means no plan found."""
     base = {"families_split": 0, "wheelchair_elders_at_warm": 0, "elders_at_warm": 0, "split_distance_m": 0.0}
     base.update(metrics)
-    return {"attempt": i, "seed": i, "status": status, "score": score, "metrics": base, "reasons": []}
+    return {"attemptId": attempt_id(i), "score": score, "metrics": base}
 
 
 def test_the_best_solve_attempt_has_the_lowest_penalty_then_the_tie_breakers():
@@ -84,33 +85,32 @@ def test_the_best_solve_attempt_has_the_lowest_penalty_then_the_tie_breakers():
         _attempt(1, 104, families_split=1),
         _attempt(2, 104, elders_at_warm=18),
         _attempt(3, 104, elders_at_warm=18, wheelchair_elders_at_warm=4),
-        _attempt(4, 90, status="no_plan_found"),
+        _attempt(4, None),  # found no plan
     ]
-    assert pick_best("solve", attempts)["attempt"] == 3
+    assert pick_best("solve", attempts)["attemptId"] == "attempt-003"
     attempts[3]["metrics"]["split_distance_m"] = 5.0
     attempts.append(_attempt(5, 104, elders_at_warm=18, wheelchair_elders_at_warm=4, split_distance_m=2.0))
-    assert pick_best("solve", attempts)["attempt"] == 5
+    assert pick_best("solve", attempts)["attemptId"] == "attempt-005"
     attempts.append(_attempt(6, 104, elders_at_warm=18, wheelchair_elders_at_warm=4, split_distance_m=2.0))
-    assert pick_best("solve", attempts)["attempt"] == 5  # a full tie: the lower attempt number wins
+    assert pick_best("solve", attempts)["attemptId"] == "attempt-005"  # a full tie: the lower attempt number wins
 
 
-def test_the_best_rsvp_attempt_moves_fewest_protected_then_fewest_guests():
+def test_the_best_rsvp_attempt_moves_fewest_protected_then_keeps_the_family_together():
     attempts = [
-        _attempt(0, 50, status="repaired", protected_moved=1, moved_count=0),
-        _attempt(1, 200, status="repaired", protected_moved=0, moved_count=2),
-        _attempt(2, 100, status="repaired", protected_moved=0, moved_count=1),
-        _attempt(3, 90, status="repaired", protected_moved=0, moved_count=1),
+        _attempt(0, 50, protected_moved=1, together_rank=0, moved_count=0),
+        _attempt(1, 200, protected_moved=0, together_rank=0, moved_count=2),
+        _attempt(2, 100, protected_moved=0, together_rank=0, moved_count=1),
+        _attempt(3, 90, protected_moved=0, together_rank=0, moved_count=1),
+        _attempt(4, 20, protected_moved=0, together_rank=2, moved_count=0),  # family split: ranks after
     ]
-    assert pick_best("rsvp", attempts)["attempt"] == 3
+    assert pick_best("rsvp", attempts)["attemptId"] == "attempt-003"
 
 
 def test_no_valid_attempt_is_a_readable_failure():
-    attempts = [
-        {**_attempt(0, None, status="no_plan_found"), "reasons": ["Could not seat Ravi (G04). Add a table."]},
-        {**_attempt(1, None, status="no_plan_found"), "reasons": ["Could not seat Ravi (G04). Add a table."]},
-    ]
+    attempts = [_attempt(0, None), _attempt(1, None)]
+    reasons = ["Could not seat Ravi (G04). Add a table."] * 2
     with pytest.raises(WorkflowError, match=r"^Could not seat the late party: Could not seat Ravi \(G04\)\. Add a table\.$"):
-        pick_best("rsvp", attempts)
+        pick_best("rsvp", attempts, reasons)
     with pytest.raises(WorkflowError, match="No attempt found a valid plan"):
         pick_best("solve", [])
 

@@ -43,6 +43,8 @@ Item = dict[str, Any]
 KINDS = ("solve", "rsvp")
 STATUSES = ("RUNNING", "SUCCEEDED", "FAILED")
 EXECUTION_ID = re.compile(r"(solve|rsvp)-[0-9a-f]{32}")
+# Attempt ids in the attempts table and in the state machines: attempt-000, attempt-001, ...
+ATTEMPT_PREFIX = "attempt-"
 
 
 class ConflictError(Exception):
@@ -145,3 +147,15 @@ def new_execution(kind: str, event_id: str, params: Item, execution_id: str | No
         "result": None,
         "error": None,
     }
+
+
+def attempt_id(attempt: int) -> str:
+    """The id of attempt number ``attempt``: 3 -> attempt-003."""
+    return f"{ATTEMPT_PREFIX}{attempt:03d}"
+
+
+def attempt_number(attempt_id: str) -> int:
+    """attempt-003 -> 3."""
+    if not attempt_id.startswith(ATTEMPT_PREFIX):
+        raise ValueError(f"Not an attempt id: {attempt_id!r}.")
+    return int(attempt_id[len(ATTEMPT_PREFIX) :])

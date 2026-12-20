@@ -1,13 +1,26 @@
-"""The solve and late-RSVP workflows, as steps that a runner strings together.
+"""The solve and late-RSVP workflows, as the steps of a state machine.
 
-    solve:  prepare_solve -> solve_attempt  x N (in parallel) -> pick_best -> save_solve
-    rsvp:   prepare_rsvp  -> rsvp_attempt   x N (in parallel) -> pick_best -> save_rsvp
+    ValidateAndPrepare -> SolveAttempts (RunAttempt for each attempt, up to 8 at once)
+                       -> SelectBest -> SavePlan
 
-LocalWorkflowRunner (local_runner.py) runs these steps on this machine, with the
-attempts in worker processes. The Step Functions state machine runs the same steps
-in Lambda functions, with a Map state for the attempts. The attempt steps are pure
-functions of JSON-ready input, so they can run in another process or another
-Lambda function.
+On AWS, backend/statemachines/solve.asl.json and repair.asl.json run these steps as
+Step Functions Standard workflows, one Lambda function per step (step_handlers.py),
+with a Map state for SolveAttempts. LocalWorkflowRunner (local_runner.py) runs the
+same steps in the same order on this machine, with the attempts in worker
+processes. STEPS lists them; a test checks that the state machines match it.
+
+Each step takes and returns a JSON-ready state. Step Functions passes at most
+256 KB between states, so a plan never travels in it: each attempt writes its full
+plan to the attempts table and returns only {attemptId, score, metrics}.
+
+    ValidateAndPrepare  {executionId, eventId, kind, input}
+                        -> {executionId, eventId, kind, attempts: [spec, ...]}
+                           (an RSVP adds baseVersion and party: the late guests, new ids)
+    RunAttempt          {kind, executionId, eventId, spec (, baseVersion, party)}
+                        -> {attemptId, score, metrics}; score is null if it found no plan
+    SolveAttempts       -> the state + results: [RunAttempt summary, ...]
+    SelectBest          -> the state + bestAttemptId
+    SavePlan            -> the execution's result: version, score, bestAttempt, attempts, ...
 
 Each attempt is an independent seeded run: attempt i uses seed + i, so a workflow
 gives the same plan for the same input. The best attempt wins:
@@ -19,8 +32,8 @@ gives the same plan for the same input. The best attempt wins:
   table, else at two close tables (within 6 moved guests; see repair.py), then
   fewest guests moved, then the lowest total penalty, then the same tie-breakers.
 
-The save steps check the winning plan with the independent validator in
-evaluate.py before saving it. An invalid plan is never saved.
+SavePlan checks the winning plan with the independent validator in evaluate.py
+before saving it. An invalid plan is never saved.
 """
 
 from __future__ import annotations
@@ -31,7 +44,7 @@ from typing import Any
 
 from .evaluate import verify_plan
 from .models import Event, Guest
-from .ports import ConflictError, Item, Store, now_iso
+from .ports import ConflictError, Item, Store, attempt_id, attempt_number, now_iso
 from .repair import make_diff, make_party, repair
 from .solver import Plan, solve
 from .validation import check_feasibility
@@ -51,6 +64,12 @@ SUMMARY_METRICS = (
     "stopped_by",
     "solve_seconds",
 )
+
+
+# The steps of both workflows, in order: the state names in backend/statemachines/*.asl.json.
+STEPS = ("ValidateAndPrepare", "SolveAttempts", "SelectBest", "SavePlan")
+# The state inside the SolveAttempts map: one attempt.
+ATTEMPT_STEP = "RunAttempt"
 
 
 class WorkflowError(Exception):
@@ -92,43 +111,40 @@ def summary(attempt: Mapping[str, Any]) -> Item:
     return result
 
 
-def _tie_breakers(attempt: Mapping[str, Any]) -> tuple[Any, ...]:
-    m = attempt["metrics"]
-    return (
+def attempt_summary(record: Mapping[str, Any]) -> Item:
+    """What RunAttempt returns: only {attemptId, score, metrics}. The full plan stays in the
+    attempts table, because Step Functions passes at most 256 KB between states."""
+    metrics = record.get("metrics") or {}
+    return {
+        "attemptId": attempt_id(int(record["attempt"])),
+        "score": record.get("score"),
+        "metrics": {k: metrics[k] for k in SUMMARY_METRICS if k in metrics},
+    }
+
+
+def _rank(kind: str, result: Mapping[str, Any]) -> tuple[Any, ...]:
+    m = result["metrics"]
+    ties = (
         m["families_split"],
         -m["wheelchair_elders_at_warm"],
         -m["elders_at_warm"],
         m["split_distance_m"],
-        attempt["attempt"],
+        attempt_number(result["attemptId"]),
     )
-
-
-def pick_best(kind: str, attempts: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
-    """The winning attempt (see the module docstring). Raises WorkflowError if none found a plan."""
     if kind == "solve":
-        ok = [a for a in attempts if a["status"] == "solved"]
-        ranked = sorted(ok, key=lambda a: (a["score"], *_tie_breakers(a)))
-    else:
-        ok = [a for a in attempts if a["status"] == "repaired"]
-        ranked = sorted(
-            ok,
-            key=lambda a: (
-                a["metrics"]["protected_moved"],
-                a["metrics"].get("together_rank", 2),
-                a["metrics"]["moved_count"],
-                a["score"],
-                *_tie_breakers(a),
-            ),
-        )
-    if ranked:
-        return ranked[0]
-    reasons: list[str] = []
-    for a in attempts:
-        for reason in a.get("reasons") or []:
-            if reason not in reasons:
-                reasons.append(reason)
+        return (result["score"], *ties)
+    return (m["protected_moved"], m.get("together_rank", 2), m["moved_count"], result["score"], *ties)
+
+
+def pick_best(kind: str, results: Sequence[Mapping[str, Any]], reasons: Sequence[str] = ()) -> Mapping[str, Any]:
+    """The winning attempt among RunAttempt summaries (see the module docstring). An attempt
+    whose score is null found no plan. Raises WorkflowError, with ``reasons``, if none did."""
+    ok = [r for r in results if r.get("score") is not None]
+    if ok:
+        return min(ok, key=lambda r: _rank(kind, r))
     what = "seat the event" if kind == "solve" else "seat the late party"
-    detail = " ".join(reasons) if reasons else "No attempt found a valid plan."
+    unique = list(dict.fromkeys(reasons))
+    detail = " ".join(unique) if unique else "No attempt found a valid plan."
     raise WorkflowError(f"Could not {what}: {detail}")
 
 
@@ -309,6 +325,101 @@ def save_rsvp(
         "bestAttempt": best["attempt"],
         "attempts": [summary(a) for a in attempts],
     }
+
+
+# ---- the state machine steps ----
+
+
+def validate_and_prepare(
+    store: Store, state: Mapping[str, Any], iterations_per_second: int | None = None
+) -> Item:
+    """ValidateAndPrepare: check the event can be seated (for an RSVP, that it has a plan, and
+    make the late party's guests with new ids), and plan one attempt per seed."""
+    kind, event_id = state["kind"], state["eventId"]
+    out: Item = {"executionId": state["executionId"], "eventId": event_id, "kind": kind}
+    if kind == "solve":
+        _, specs = prepare_solve(store, event_id, state["input"], iterations_per_second)
+        out["attempts"] = specs
+        return out
+    if kind != "rsvp":
+        raise WorkflowError(f"Unknown workflow kind {kind!r}.")
+    job = prepare_rsvp(store, event_id, state["input"], iterations_per_second)
+    out.update(
+        attempts=job.specs,
+        baseVersion=job.base_version,
+        party={"name": job.name, "guests": [g.to_dict() for g in job.party]},
+    )
+    return out
+
+
+def attempt_items(state: Mapping[str, Any]) -> list[Item]:
+    """The SolveAttempts map's items, as its ItemSelector builds them: the shared fields and one spec each."""
+    shared = {k: state[k] for k in ("kind", "executionId", "eventId", "baseVersion", "party") if k in state}
+    return [{**shared, "spec": spec} for spec in state["attempts"]]
+
+
+def run_attempt(store: Store, item: Mapping[str, Any]) -> Item:
+    """RunAttempt, one item of the SolveAttempts map: run one seeded attempt, write its full plan
+    to the attempts table, and return only {attemptId, score, metrics}."""
+    record = attempt_record(item["kind"], attempt_inputs(store, item), item["spec"])
+    return finish_attempt(store, item["executionId"], record)
+
+
+def attempt_inputs(store: Store, item: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What an attempt works on, read from the store: the event as data and, for an RSVP, the
+    plan it builds on and the late party's guests."""
+    event = _load_event(store, item["eventId"])
+    if item["kind"] == "solve":
+        return (event.to_dict(),)
+    base = store.get_plan(item["eventId"], int(item["baseVersion"]))
+    if base is None or set(base["assignments"]) != {g.id for g in event.guests}:
+        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.")
+    return (event.to_dict(), base, list(item["party"]["guests"]))
+
+
+def attempt_record(kind: str, inputs: Sequence[Any], spec: Mapping[str, Any]) -> Item:
+    """One attempt's full record. Pure, so it can run in a worker process."""
+    if kind == "solve":
+        return solve_attempt(*inputs, spec)
+    return rsvp_attempt(*inputs, spec)
+
+
+def finish_attempt(store: Store, execution_id: str, record: Mapping[str, Any]) -> Item:
+    """Write an attempt's full record to the attempts table and return its summary."""
+    store.put_attempt(execution_id, int(record["attempt"]), dict(record))
+    return attempt_summary(record)
+
+
+def select_best(store: Store, state: Mapping[str, Any]) -> Item:
+    """SelectBest: the winning attempt, from the RunAttempt summaries. If no attempt found a
+    plan, fails with their reasons, read from the attempts table."""
+    results = state["results"]
+    reasons: list[str] = []
+    if all(r.get("score") is None for r in results):
+        for record in store.list_attempts(state["executionId"]):
+            reasons.extend(record.get("reasons") or [])
+    best = pick_best(state["kind"], results, reasons)
+    return {**state, "bestAttemptId": best["attemptId"]}
+
+
+def save_plan(store: Store, state: Mapping[str, Any]) -> Item:
+    """SavePlan: check the winning attempt's plan (read from the attempts table) and save it as
+    the event's next plan version. Returns the execution's result."""
+    execution_id, event_id = state["executionId"], state["eventId"]
+    attempts = store.list_attempts(execution_id)
+    number = attempt_number(state["bestAttemptId"])
+    best = next((a for a in attempts if int(a["attempt"]) == number), None)
+    if best is None:
+        raise WorkflowError("The winning attempt's plan is missing from the attempts table, so nothing was saved. Try again.")
+    if state["kind"] == "solve":
+        return save_solve(store, event_id, execution_id, best, attempts)
+    event = _load_event(store, event_id)
+    base = store.get_plan(event_id, int(state["baseVersion"]))
+    if base is None:
+        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.")
+    party = [Guest.from_dict(g) for g in state["party"]["guests"]]
+    job = RsvpJob(event, base, state["party"]["name"], party, list(state["attempts"]))
+    return save_rsvp(store, event_id, execution_id, job, best, attempts)
 
 
 def compare_plans(before: Mapping[str, str], after: Mapping[str, str]) -> Item:

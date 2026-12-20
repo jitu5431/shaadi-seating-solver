@@ -1,11 +1,12 @@
 """LocalWorkflowRunner: the solve and RSVP workflows on this machine, for the dev
-server and the tests. It performs the same steps as the Step Functions state machine
-(see workflow.py):
+server, sam local and the tests. It runs the same steps, in the same order, as the
+Step Functions state machines (backend/statemachines/*.asl.json; see workflow.py):
 
-    prepare -> N attempts in parallel -> pick the best -> save the plan
+    ValidateAndPrepare -> SolveAttempts (RunAttempt x N, up to 8 at once) -> SelectBest -> SavePlan
 
-The attempts run in worker processes, because the solver is CPU-bound and threads
-would share one core under the GIL. Where processes cannot start (AWS Lambda has no
+Like the state machines, each attempt's full plan goes to the attempts table and only
+its summary moves on to SelectBest. The attempts run in worker processes, because
+the solver is CPU-bound and threads would share one core under the GIL. Where processes cannot start (AWS Lambda has no
 /dev/shm for multiprocessing's locks), or with ``processes=0``, the attempts run one
 after another in this process; the results are the same, only slower.
 
@@ -111,8 +112,7 @@ class LocalWorkflowRunner:
         kind = record["kind"]
         final = dict(record)
         try:
-            steps = self._solve if kind == "solve" else self._rsvp
-            final.update(status="SUCCEEDED", result=steps(record))
+            final.update(status="SUCCEEDED", result=self._execute(record))
         except WorkflowError as exc:
             final.update(status="FAILED", error=str(exc))
         except Exception as exc:
@@ -130,25 +130,33 @@ class LocalWorkflowRunner:
             with self._lock:
                 self._threads.pop(record["executionId"], None)
 
-    def _solve(self, record: Item) -> Item:
-        execution_id, event_id = record["executionId"], record["eventId"]
-        event, specs = workflow.prepare_solve(self.store, event_id, record["input"], self.iterations_per_second)
-        data = event.to_dict()
-        attempts = self._map(workflow.solve_attempt, [(data, spec) for spec in specs])
-        for attempt in attempts:
-            self.store.put_attempt(execution_id, attempt["attempt"], attempt)
-        best = workflow.pick_best("solve", attempts)
-        return workflow.save_solve(self.store, event_id, execution_id, best, attempts)
+    def _execute(self, record: Item) -> Item:
+        """The state machine's steps, in its order (workflow.STEPS). Returns SavePlan's result."""
+        steps: dict[str, Callable[[Item], Item]] = {
+            "ValidateAndPrepare": lambda state: workflow.validate_and_prepare(
+                self.store, state, self.iterations_per_second
+            ),
+            "SolveAttempts": self._solve_attempts,
+            "SelectBest": lambda state: workflow.select_best(self.store, state),
+            "SavePlan": lambda state: workflow.save_plan(self.store, state),
+        }
+        state: Item = {k: record[k] for k in ("executionId", "eventId", "kind", "input")}
+        for name in workflow.STEPS:
+            LOG.debug("Execution %s: %s", record["executionId"], name)
+            state = steps[name](state)
+        return state
 
-    def _rsvp(self, record: Item) -> Item:
-        execution_id, event_id = record["executionId"], record["eventId"]
-        job = workflow.prepare_rsvp(self.store, event_id, record["input"], self.iterations_per_second)
-        data, party = job.event.to_dict(), [g.to_dict() for g in job.party]
-        attempts = self._map(workflow.rsvp_attempt, [(data, job.base, party, spec) for spec in job.specs])
-        for attempt in attempts:
-            self.store.put_attempt(execution_id, attempt["attempt"], attempt)
-        best = workflow.pick_best("rsvp", attempts)
-        return workflow.save_rsvp(self.store, event_id, execution_id, job, best, attempts)
+    def _solve_attempts(self, state: Item) -> Item:
+        """SolveAttempts: RunAttempt for every item, in the worker processes. The inputs are the
+        same for every attempt, so they are read once."""
+        items = workflow.attempt_items(state)
+        inputs = workflow.attempt_inputs(self.store, items[0]) if items else ()
+        records = self._map(workflow.attempt_record, [(item["kind"], inputs, item["spec"]) for item in items])
+        results = []
+        for record in records:
+            LOG.debug("Execution %s: %s %s", state["executionId"], workflow.ATTEMPT_STEP, record["attempt"])
+            results.append(workflow.finish_attempt(self.store, state["executionId"], record))
+        return {**state, "results": results}
 
     def _map(self, fn: Callable[..., Item], calls: Sequence[tuple[Any, ...]]) -> list[Item]:
         """fn(*args) for every call: in the worker processes when there are any."""

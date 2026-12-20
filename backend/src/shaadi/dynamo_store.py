@@ -34,7 +34,7 @@ from decimal import Decimal
 from typing import Any
 
 from .models import Event, Guest, Rule, Table
-from .ports import ConflictError, Item
+from .ports import ATTEMPT_PREFIX, ConflictError, Item, attempt_id
 
 # Environment variable -> (default table name, partition key, sort key, sort key type).
 TABLES: dict[str, tuple[str, str, str, str]] = {
@@ -47,7 +47,6 @@ TABLES: dict[str, tuple[str, str, str, str]] = {
 TTL_ATTRIBUTE = "expiresAt"
 TTL_DAYS = 7
 EXECUTION_KEY = "execution"
-ATTEMPT_PREFIX = "attempt-"
 # Tries to take the next plan version when another writer takes it first.
 SAVE_TRIES = 5
 
@@ -320,7 +319,7 @@ class DynamoStore:
                     **record,
                     "attempt": attempt,
                     "executionId": execution_id,
-                    "attemptId": f"{ATTEMPT_PREFIX}{attempt:03d}",
+                    "attemptId": attempt_id(attempt),
                     TTL_ATTRIBUTE: _expiry(),
                 }
             )
