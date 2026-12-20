@@ -120,7 +120,7 @@ The weights are in `backend/src/shaadi/config.py` (`Weights`, `DEFAULT_WEIGHTS`)
   4. Existing guests moved: fewest first.
   5. Total soft penalty, then the solve tie-breakers.
 - "Moved" counts only previously seated guests whose table changes. New arrivals and cancelled guests never count.
-- First try to keep the late family together. To make room, move only whole parties with no elder and no wheelchair user that sit together at one table, each whole to the free seats where it costs least, so single adults and small parties go first. Never split an existing family to make room.
+- First try to keep the late family together. To make room, move only whole parties with no elder and no wheelchair user that sit together at one table, each whole to the free seats where it costs least, so single adults and small parties go first. When no table has free seats for such a party, it may move along a chain: smaller such parties first leave a table for free seats elsewhere (never at the late family's tables), then it takes their place. Every guest in a chain counts towards the 6 moves. Never split an existing family to make room.
 - If the family cannot be kept at one table or two close tables within 6 moves, try direct insertion, then localised moves, swaps and displacement chains. Only after those, try a wider re-optimisation.
 - Inside the annealing, each moved seated guest costs 8 (`Weights.moved_guest`). This steers the search towards few moves; it does not replace the lexicographic comparison.
 - Never discard the previous valid plan when a request cannot be accommodated. Report why instead.
