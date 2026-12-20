@@ -27,14 +27,21 @@ Determinism: annealing runs a planned number of iterations derived from the time
 budget, so the same event, seed and budget give the same plan. The budget is
 also a hard cap: on a slower machine the search stops early and the metrics say
 stopped_by="time".
+
+Late RSVP repair (repair.py) reuses this search: each guest's cost per table can
+include a penalty for leaving the table they had, and the annealing can be
+limited to a set of movable guests.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .config import DEFAULT_WEIGHTS, Weights
@@ -68,6 +75,13 @@ _P_ELDER_PARTY = 0.5
 # for wheelchair users). Not part of the objective.
 GREEDY_RESERVE_COST = 40
 
+# Repair ranks plans by (protected guests moved, guests moved, soft cost), in that
+# order. The annealing tracks the best plan with one number that orders them the
+# same way: soft + _MOVED_RANK * moved + _PROTECTED_RANK * protected moved. Each
+# rank is far larger than any soft cost.
+_MOVED_RANK = 10**9
+_PROTECTED_RANK = 10**15
+
 
 @dataclass
 class Plan:
@@ -91,6 +105,43 @@ class Plan:
             "reasons": list(self.reasons),
             "assignments": dict(self.assignments),
         }
+
+    @classmethod
+    def from_dict(cls, data: object) -> Plan:
+        if not isinstance(data, Mapping):
+            raise ValueError("Plan data must be a JSON object.")
+        status = data.get("status")
+        assignments = data.get("assignments", {})
+        score = data.get("score")
+        if not isinstance(status, str):
+            raise ValueError("Plan data is missing 'status'.")
+        if not isinstance(assignments, Mapping) or not all(
+            isinstance(g, str) and isinstance(t, str) for g, t in assignments.items()
+        ):
+            raise ValueError("Plan 'assignments' must map guest ids to table ids.")
+        if score is not None and (isinstance(score, bool) or not isinstance(score, int)):
+            raise ValueError("Plan 'score' must be a whole number or null.")
+        return cls(
+            status=status,
+            assignments=dict(assignments),
+            score=score,
+            metrics=dict(data.get("metrics", {})),
+            reasons=[str(r) for r in data.get("reasons", [])],
+        )
+
+
+def save_plan(path: str | Path, event: Event, plan: Plan) -> None:
+    """Write a plan file: the event and its plan together, so a late RSVP can be repaired from it."""
+    data = {"event": event.to_dict(), "plan": plan.to_dict()}
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def load_plan(path: str | Path) -> tuple[Event, Plan]:
+    """Read a plan file written by save_plan."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "event" not in data or "plan" not in data:
+        raise ValueError(f"{path} is not a plan file: expected a JSON object with 'event' and 'plan'.")
+    return Event.from_dict(data["event"]), Plan.from_dict(data["plan"])
 
 
 def solve(
@@ -186,6 +237,9 @@ class _Search:
                 priority = weights.elder_priority(g.age)
                 self.ecost[3 * i + _NORMAL] = weights.elder_not_warm * priority
                 self.ecost[3 * i + _DRAUGHTY] = weights.elder_draughty + weights.elder_not_warm * priority
+        # The cost the search uses, per guest and table (flattened as guest * T + table): the
+        # elder warmth cost, plus, in a repair, the move cost for leaving the previous table.
+        self.gcost = [self.ecost[3 * i + self.tz[t]] for i in range(G) for t in range(T)]
 
         # Tables each guest may use, from the rules that depend only on guest and table.
         self.legal: list[list[int]] = []
@@ -234,18 +288,32 @@ class _Search:
         self.party_inside_apart = [
             any(self.party[x] == p for m in mem for x in self.apart[m]) for p, mem in enumerate(self.members)
         ]
+        self.party_cost: list[int] = []  # party * T + table -> sum of the members' gcost there
+        self._party_costs()
 
         total = sum(self.seats)
         q, r = divmod(total, T)
         self.min_sq = (T - r) * q * q + r * (q + 1) * (q + 1)
+
+        # Late RSVP repair (see load_previous). In a normal solve nobody has a previous table.
+        self.prev = [-1] * G  # table each guest sat at in the previous plan, -1 for new guests
+        self.protected = [1 if g.is_elder or g.uses_wheelchair else 0 for g in guests]
+        self.move_cost = 0
+        self.track_moves = False
+        # Guests, and whole parties, the annealing may move: everyone unless set_movable limits it.
+        self.mov_guests = list(range(G))
+        self.party_movable = [True] * P
+        self.mov_parties = list(range(P))
+        self.mov_elder_parties = [p for p in range(P) if self.party_elders[p]]
 
         # Mutable state.
         self.tab = [-1] * G
         self.load = [0] * T
         self.pseats: list[dict[int, int]] = [{} for _ in range(P)]  # party -> {table: seat-equivalents}
         self.table_parties: list[set[int]] = [set() for _ in range(T)]  # table -> parties with someone there
-        self.elder_parties = [p for p in range(P) if self.party_elders[p]]
         self.cost = 0
+        self.moved = 0  # previously seated guests away from their previous table
+        self.pmoved = 0  # of those, elders and wheelchair users
         self.split_count = 0
         self.elders_warm = 0
         self.wc_elders_warm = 0
@@ -277,17 +345,26 @@ class _Search:
     def _apart_clash(self, g: int, t: int) -> bool:
         return any(self.tab[x] == t for x in self.apart[g])
 
+    def _party_costs(self) -> None:
+        T, gcost = self.T, self.gcost
+        self.party_cost = [sum(gcost[m * T + t] for m in mem) for mem in self.members for t in range(T)]
+
     def _recount(self) -> None:
-        """Recompute cost and counters from scratch (after greedy, and after restoring the best plan)."""
+        """Recompute cost and counters from scratch (after greedy, after a repair insertion,
+        and after restoring the best plan). The cost includes any move costs."""
         w = self.weights
-        tab, tz = self.tab, self.tz
-        elder = sum(self.ecost[3 * g + tz[tab[g]]] for g in range(self.G))
+        G, T = self.G, self.T
+        tab, tz, prev = self.tab, self.tz, self.prev
+        guest_cost = sum(self.gcost[g * T + tab[g]] for g in range(G))
         split = w.party_split * sum(len(pc) - 1 for pc in self.pseats)
         imbalance = w.seat_imbalance * (sum(v * v for v in self.load) - self.min_sq)
-        self.cost = elder + split + imbalance
+        self.cost = guest_cost + split + imbalance
         self.split_count = sum(1 for pc in self.pseats if len(pc) > 1)
-        self.elders_warm = sum(self.elder[g] for g in range(self.G) if tz[tab[g]] == _WARM)
-        self.wc_elders_warm = sum(self.wc_elder[g] for g in range(self.G) if tz[tab[g]] == _WARM)
+        self.elders_warm = sum(self.elder[g] for g in range(G) if tz[tab[g]] == _WARM)
+        self.wc_elders_warm = sum(self.wc_elder[g] for g in range(G) if tz[tab[g]] == _WARM)
+        moved = [g for g in range(G) if prev[g] >= 0 and tab[g] != prev[g]]
+        self.moved = len(moved)
+        self.pmoved = sum(self.protected[g] for g in moved)
 
     def _split_distance(self) -> float:
         total = 0.0
@@ -403,30 +480,45 @@ class _Search:
     # ---- simulated annealing ----
 
     def anneal(self, iterations: int, deadline: float, rng: random.Random) -> dict[str, Any]:
-        G, T, P = self.G, self.T, self.P
+        T = self.T
         tab, load, cap, tz = self.tab, self.load, self.cap, self.tz
-        seats, party, ecost = self.seats, self.party, self.ecost
+        seats, party, gcost = self.seats, self.party, self.gcost
         legal, legal_mask, apart = self.legal, self.legal_mask, self.apart
         pseats, members, table_parties = self.pseats, self.members, self.table_parties
-        elder_parties = self.elder_parties
-        n_elder_parties = len(elder_parties)
+        mov = self.mov_guests
+        n_mov = len(mov)
+        mov_parties, mov_elder_parties = self.mov_parties, self.mov_elder_parties
+        n_mov_parties = len(mov_parties)
+        n_elder_parties = len(mov_elder_parties)
+        party_movable = self.party_movable
         party_legal, party_legal_mask = self.party_legal, self.party_legal_mask
-        party_seats, party_ecost = self.party_seats, self.party_ecost
+        party_seats, party_cost = self.party_seats, self.party_cost
         party_outside, party_inside_apart = self.party_outside, self.party_inside_apart
         party_elders, party_wc_elders = self.party_elders, self.party_wc_elders
         elder_flag, wc_elder_flag = self.elder, self.wc_elder
+        prev, protected = self.prev, self.protected
+        # A repair counts moved guests and ranks plans by them first (see _MOVED_RANK).
+        # cost already holds move_cost for each moved guest.
+        track = self.track_moves
+        k_moved = _MOVED_RANK - self.move_cost
+        k_pmoved = _PROTECTED_RANK
         w_split = self.weights.party_split
         w_imb = self.weights.seat_imbalance
         w_imb2 = 2 * w_imb
         rand = rng.random
         exp = math.exp
         clock = time.perf_counter
+        if not n_mov:
+            iterations = 0
 
         cost = self.cost
         split_count = self.split_count
         ew = self.elders_warm
         wcw = self.wc_elders_warm
+        moved = self.moved
+        pmoved = self.pmoved
 
+        best_metric = cost + k_moved * moved + k_pmoved * pmoved if track else cost
         best_cost = cost
         best_key = (split_count, -wcw, -ew)
         best_dist = self._split_distance() if split_count else 0.0
@@ -447,7 +539,7 @@ class _Search:
 
             if r < _P_GUEST_MOVE:
                 # Move one guest to another legal table with space.
-                g = int(rand() * G)
+                g = mov[int(rand() * n_mov)]
                 lg = legal[g]
                 b = lg[int(rand() * len(lg))]
                 a = tab[g]
@@ -468,7 +560,7 @@ class _Search:
                 ca = pc[a]
                 cb = pc.get(b, 0)
                 la = load[a]
-                delta = ecost[3 * g + tz[b]] - ecost[3 * g + tz[a]] + w_imb2 * s * (lb - la + s)
+                delta = gcost[g * T + b] - gcost[g * T + a] + w_imb2 * s * (lb - la + s)
                 if ca == s:
                     delta -= w_split
                 if cb == 0:
@@ -496,11 +588,16 @@ class _Search:
                     dw = (tz[b] == _WARM) - (tz[a] == _WARM)
                     ew += dw
                     wcw += wc_elder_flag[g] * dw
+                if track:
+                    pv = prev[g]
+                    dm = (b != pv) - (a != pv)
+                    moved += dm
+                    pmoved += protected[g] * dm
 
             elif r < _P_GUEST_SWAP:
                 # Swap two guests at different tables.
-                g = int(rand() * G)
-                h = int(rand() * G)
+                g = mov[int(rand() * n_mov)]
+                h = mov[int(rand() * n_mov)]
                 a = tab[g]
                 b = tab[h]
                 if a == b or not legal_mask[g * T + b] or not legal_mask[h * T + a]:
@@ -526,12 +623,13 @@ class _Search:
                     continue
                 pg = party[g]
                 ph = party[h]
-                delta = ecost[3 * g + tz[b]] - ecost[3 * g + tz[a]] + ecost[3 * h + tz[a]] - ecost[3 * h + tz[b]]
+                pcg = pseats[pg]
+                pch = pseats[ph]
+                delta = gcost[g * T + b] - gcost[g * T + a] + gcost[h * T + a] - gcost[h * T + b]
                 if k:
                     delta += w_imb2 * k * (lb - la + k)
+                cga = cgb = chb = cha = 0
                 if pg != ph:
-                    pcg = pseats[pg]
-                    pch = pseats[ph]
                     cga = pcg[a]
                     cgb = pcg.get(b, 0)
                     chb = pch[b]
@@ -572,23 +670,31 @@ class _Search:
                     pch[a] = cha + sh
                     split_count += (len(pcg) > 1) - bg + (len(pch) > 1) - bh
                 elif k:
-                    pc = pseats[pg]
-                    pc[a] -= k
-                    pc[b] += k
+                    pcg[a] -= k
+                    pcg[b] += k
                 if elder_flag[g] or elder_flag[h]:
                     dw = (tz[b] == _WARM) - (tz[a] == _WARM)
                     ew += (elder_flag[g] - elder_flag[h]) * dw
                     wcw += (wc_elder_flag[g] - wc_elder_flag[h]) * dw
+                if track:
+                    pv = prev[g]
+                    dm = (b != pv) - (a != pv)
+                    pv = prev[h]
+                    dh = (a != pv) - (b != pv)
+                    moved += dm + dh
+                    pmoved += protected[g] * dm + protected[h] * dh
 
             elif r < _P_PARTY_MOVE:
                 # Move a whole party (merging it if split) to one legal table with space.
                 if n_elder_parties and rand() < _P_ELDER_PARTY:
-                    p = elder_parties[int(rand() * n_elder_parties)]
+                    p = mov_elder_parties[int(rand() * n_elder_parties)]
+                elif n_mov_parties:
+                    p = mov_parties[int(rand() * n_mov_parties)]
                 else:
-                    p = int(rand() * P)
-                if party_inside_apart[p]:
                     continue
                 pl = party_legal[p]
+                if party_inside_apart[p] or not pl:
+                    continue
                 b = pl[int(rand() * len(pl))]
                 pc = pseats[p]
                 size = party_seats[p]
@@ -606,10 +712,9 @@ class _Search:
                         break
                 if clash:
                     continue
-                zb = tz[b]
-                delta = party_ecost[3 * p + zb]
+                delta = party_cost[p * T + b]
                 for m in members[p]:
-                    delta -= ecost[3 * m + tz[tab[m]]]
+                    delta -= gcost[m * T + tab[m]]
                 delta -= w_split * (len(pc) - 1)
                 imb = (lb + add) * (lb + add) - lb * lb
                 for t, c in pc.items():
@@ -621,6 +726,7 @@ class _Search:
                     continue
                 if len(pc) > 1:
                     split_count -= 1
+                zb = tz[b]
                 for m in members[p]:
                     t = tab[m]
                     if t != b:
@@ -628,6 +734,11 @@ class _Search:
                             dw = (zb == _WARM) - (tz[t] == _WARM)
                             ew += dw
                             wcw += wc_elder_flag[m] * dw
+                        if track:
+                            pv = prev[m]
+                            dm = (b != pv) - (t != pv)
+                            moved += dm
+                            pmoved += protected[m] * dm
                         tab[m] = b
                 for t, c in pc.items():
                     if t != b:
@@ -641,9 +752,11 @@ class _Search:
                 # Exchange: whole party p (at table a) trades places with one or more
                 # whole parties at table b. With one partner this is a plain party swap.
                 if n_elder_parties and rand() < _P_ELDER_PARTY:
-                    p = elder_parties[int(rand() * n_elder_parties)]
+                    p = mov_elder_parties[int(rand() * n_elder_parties)]
+                elif n_mov_parties:
+                    p = mov_parties[int(rand() * n_mov_parties)]
                 else:
-                    p = int(rand() * P)
+                    continue
                 pcp = pseats[p]
                 if len(pcp) != 1:
                     continue
@@ -657,7 +770,11 @@ class _Search:
                 lb = load[b]
                 need = lb + sp - cap[b]  # seats the partners must free at b
                 room = cap[a] - la + sp  # most seats the partners may bring to a
-                cand = [q for q in table_parties[b] if len(pseats[q]) == 1 and party_legal_mask[q * T + a]]
+                cand = [
+                    q
+                    for q in table_parties[b]
+                    if len(pseats[q]) == 1 and party_legal_mask[q * T + a] and party_movable[q]
+                ]
                 n = len(cand)
                 if not n:
                     continue
@@ -688,17 +805,15 @@ class _Search:
                             break
                 if clash:
                     continue
-                za = tz[a]
-                zb = tz[b]
-                delta = party_ecost[3 * p + zb] - party_ecost[3 * p + za]
+                delta = party_cost[p * T + b] - party_cost[p * T + a]
                 for q in partners_q:
-                    delta += party_ecost[3 * q + za] - party_ecost[3 * q + zb]
+                    delta += party_cost[q * T + a] - party_cost[q * T + b]
                 k = sp - sq
                 if k:
                     delta += w_imb2 * k * (lb - la + k)
                 if delta > 0 and rand() >= exp(-delta / temp):
                     continue
-                dw = (zb == _WARM) - (za == _WARM)
+                dw = (tz[b] == _WARM) - (tz[a] == _WARM)
                 for m in members[p]:
                     tab[m] = b
                 pseats[p] = {b: sp}
@@ -706,6 +821,12 @@ class _Search:
                 table_parties[b].add(p)
                 ew += party_elders[p] * dw
                 wcw += party_wc_elders[p] * dw
+                if track:
+                    for m in members[p]:
+                        pv = prev[m]
+                        dm = (b != pv) - (a != pv)
+                        moved += dm
+                        pmoved += protected[m] * dm
                 for q in partners_q:
                     for m in members[q]:
                         tab[m] = a
@@ -714,6 +835,12 @@ class _Search:
                     table_parties[a].add(q)
                     ew -= party_elders[q] * dw
                     wcw -= party_wc_elders[q] * dw
+                    if track:
+                        for m in members[q]:
+                            pv = prev[m]
+                            dm = (a != pv) - (b != pv)
+                            moved += dm
+                            pmoved += protected[m] * dm
                 if k:
                     load[a] = la - k
                     load[b] = lb + k
@@ -721,21 +848,25 @@ class _Search:
             # Only accepted moves reach this point.
             cost += delta
             accepted += 1
-            if cost < best_cost:
+            metric = cost + k_moved * moved + k_pmoved * pmoved if track else cost
+            if metric < best_metric:
+                best_metric = metric
                 best_cost = cost
                 best_key = (split_count, -wcw, -ew)
                 best_dist = self._split_distance() if split_count else 0.0
                 best_tab = tab[:]
-            elif cost == best_cost:
+            elif metric == best_metric:
                 key = (split_count, -wcw, -ew)
                 if key < best_key:
                     best_key = key
+                    best_cost = cost
                     best_dist = self._split_distance() if split_count else 0.0
                     best_tab = tab[:]
                 elif key == best_key and split_count:
                     d = self._split_distance()
                     if d < best_dist - 1e-9:
                         best_dist = d
+                        best_cost = cost
                         best_tab = tab[:]
 
         self._restore(best_tab)
@@ -756,3 +887,165 @@ class _Search:
             pc[t] = pc.get(t, 0) + s
             self.table_parties[t].add(p)
         self._recount()
+
+    # ---- late RSVP repair support (used by repair.py) ----
+
+    def load_previous(self, previous: Mapping[str, str], move_cost: int) -> None:
+        """Remember the table each already-seated guest had. From now on, seating one of them
+        at any other table costs move_cost in the search. Guests not in ``previous`` are new."""
+        index = {tid: i for i, tid in enumerate(self.table_ids)}
+        T, gcost = self.T, self.gcost
+        for g, gid in enumerate(self.guest_ids):
+            tid = previous.get(gid)
+            if tid is None:
+                continue
+            home = index[tid]
+            self.prev[g] = home
+            for t in range(T):
+                if t != home:
+                    gcost[g * T + t] += move_cost
+        self.move_cost = move_cost
+        self.track_moves = True
+        self._party_costs()
+
+    def clear(self) -> None:
+        """Unseat everyone (before a fresh greedy plan)."""
+        self.tab[:] = [-1] * self.G
+        self.load[:] = [0] * self.T
+        self.pseats[:] = [{} for _ in range(self.P)]
+        self.table_parties[:] = [set() for _ in range(self.T)]
+
+    def seat_previous(self) -> None:
+        """Back to the previous plan: every earlier guest at their table, new guests unseated."""
+        self.clear()
+        for g, t in enumerate(self.prev):
+            if t >= 0:
+                self._place(g, t)
+
+    def set_movable(self, movable: Sequence[bool]) -> None:
+        """Limit the annealing to these guests, and to the parties whose members are all movable."""
+        self.mov_guests = [g for g in range(self.G) if movable[g]]
+        self.party_movable = [all(movable[m] for m in mem) for mem in self.members]
+        self.mov_parties = [p for p in range(self.P) if self.party_movable[p]]
+        self.mov_elder_parties = [p for p in self.mov_parties if self.party_elders[p]]
+
+    def room_order(self, b: int) -> list[int]:
+        """Tables ranked as places to make room for unseated guest b. First the tables b may use:
+        those where unprotected guests hold enough seats to free, then fewest seats to free,
+        then cheapest for b. Then every other table, nearest to the best one first."""
+        T = self.T
+        freeable = [0] * T
+        for g, t in enumerate(self.tab):
+            if t >= 0 and not self.protected[g]:
+                freeable[t] += self.seats[g]
+
+        def key(t: int) -> tuple[bool, int, int, int]:
+            need = max(0, self.load[t] + self.seats[b] - self.cap[t])
+            return (need > freeable[t], need, self.gcost[b * T + t], t)
+
+        usable = sorted((t for t in self.legal[b] if not self._apart_clash(b, t)), key=key)
+        anchor = usable[0] if usable else 0
+        taken = set(usable)
+        rest = sorted((t for t in range(T) if t not in taken), key=lambda t: (self.dist[anchor][t], t))
+        return usable + rest
+
+    def insert(self, new: Sequence[int], movable: Sequence[bool]) -> int:
+        """Seat the unseated guests in ``new``, most restricted first. Each goes to the table that
+        leaves the fewest protected guests moved, then the fewest guests moved, then costs least.
+        To make room, guests marked movable (never one in ``new``) may move, each to the free seat
+        where it costs least. Returns -1 once everyone is seated (and the costs are recounted),
+        otherwise the guest that could not be seated, with the state left partial."""
+        keep = set(new)
+        order = sorted(new, key=lambda g: (len(self.legal[g]), -self.seats[g], -self.ecost[3 * g + _NORMAL], g))
+        for m in order:
+            s = self.seats[m]
+            best_t = -1
+            best_key: tuple[int, int, int] | None = None
+            for t in self.legal[m]:
+                if self._apart_clash(m, t):
+                    continue
+                moves = self._make_space(t, s, movable, keep)
+                if moves is None:
+                    continue
+                self._place(m, t)
+                key = self._repair_key()
+                self._unplace(m)
+                self._undo(moves)
+                if best_key is None or key < best_key:
+                    best_t, best_key = t, key
+            if best_t < 0:
+                return m
+            self._make_space(best_t, s, movable, keep)
+            self._place(m, best_t)
+        self._recount()
+        return -1
+
+    def _repair_key(self) -> tuple[int, int, int]:
+        """(protected guests moved, guests moved, soft cost) over the guests seated so far.
+        The soft cost leaves out the minimum squared load, a constant here."""
+        w = self.weights
+        tz, prev = self.tz, self.prev
+        moved = pmoved = elder = 0
+        for g, t in enumerate(self.tab):
+            if t < 0:
+                continue
+            elder += self.ecost[3 * g + tz[t]]
+            if prev[g] >= 0 and t != prev[g]:
+                moved += 1
+                pmoved += self.protected[g]
+        split = w.party_split * sum(len(pc) - 1 for pc in self.pseats if pc)
+        imbalance = w.seat_imbalance * sum(v * v for v in self.load)
+        return (pmoved, moved, elder + split + imbalance)
+
+    def _make_space(self, t: int, s: int, movable: Sequence[bool], keep: set[int]) -> list[tuple[int, int]] | None:
+        """Move movable guests (none in keep) away from table t until s more seat-equivalents fit.
+        Returns the moves made as (guest, table it left), or None with nothing changed."""
+        moves: list[tuple[int, int]] = []
+        if self.load[t] + s <= self.cap[t]:
+            return moves
+        occupants = [g for g, u in enumerate(self.tab) if u == t and movable[g] and g not in keep]
+        # Unprotected guests first; then guests already away from their previous table (moving
+        # them again adds no move); then the guests cheapest to move.
+        occupants.sort(key=lambda g: (self.protected[g], self.prev[g] == t, self._cheapest_seat(g)[1], g))
+        for x in occupants:
+            if self.load[t] + s <= self.cap[t]:
+                break
+            u, _ = self._cheapest_seat(x)
+            if u < 0:
+                continue
+            self._unplace(x)
+            self._place(x, u)
+            moves.append((x, t))
+        if self.load[t] + s <= self.cap[t]:
+            return moves
+        self._undo(moves)
+        return None
+
+    def _cheapest_seat(self, x: int) -> tuple[int, float]:
+        """The legal table with room where moving seated guest x costs least, counting the move
+        cost (returning x to its previous table saves it). (-1, inf) if there is none."""
+        w, T = self.weights, self.T
+        a = self.tab[x]
+        s = self.seats[x]
+        pc = self.pseats[self.party[x]]
+        la = self.load[a]
+        here = self.gcost[x * T + a]
+        leaves = w.party_split if pc.get(a, 0) == s else 0
+        best_u, best_c = -1, math.inf
+        for u in self.legal[x]:
+            if u == a:
+                continue
+            lu = self.load[u]
+            if lu + s > self.cap[u] or self._apart_clash(x, u):
+                continue
+            c = self.gcost[x * T + u] - here + 2 * w.seat_imbalance * s * (lu - la + s) - leaves
+            if u not in pc:
+                c += w.party_split
+            if c < best_c:
+                best_u, best_c = u, c
+        return best_u, best_c
+
+    def _undo(self, moves: list[tuple[int, int]]) -> None:
+        for x, t in reversed(moves):
+            self._unplace(x)
+            self._place(x, t)
