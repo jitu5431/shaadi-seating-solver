@@ -320,7 +320,9 @@ Resources:
         - Statement:
             - Sid: DescribeOurExecutions
               Effect: Allow
-              Action: states:DescribeExecution
+              Action:
+                - states:DescribeExecution
+                - states:GetExecutionHistory # the error of a failed run, if DescribeExecution has none
               Resource:
                 - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${SolveStateMachine.Name}:*"
                 - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${RepairStateMachine.Name}:*"

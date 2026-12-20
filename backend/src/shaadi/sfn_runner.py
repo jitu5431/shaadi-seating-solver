@@ -1,7 +1,8 @@
 """StepFunctionsRunner: the WorkflowRunner port on AWS Step Functions.
 
 start_* calls StartExecution on the solve or RSVP state machine, naming the
-execution after its execution id, and describe calls DescribeExecution. The
+execution after its execution id, and describe calls DescribeExecution (and, for a
+failed run whose answer has no error or cause, GetExecutionHistory for its last event). The
 state machines run the steps in workflow.py; this runner only starts them and
 reports on them, in the same execution record shape as LocalWorkflowRunner:
 
@@ -108,6 +109,8 @@ class StepFunctionsRunner:
             raise
         payload = json.loads(d.get("input") or "{}")
         status = STATUS.get(d["status"], "FAILED")
+        if d["status"] in ("FAILED", "PENDING_REDRIVE") and not (d.get("error") or d.get("cause")):
+            d = {**d, **self._failure(execution_arn(self.arns[kind], execution_id))}
         output = d.get("output")
         return {
             "executionId": execution_id,
@@ -120,3 +123,14 @@ class StepFunctionsRunner:
             "result": json.loads(output) if status == "SUCCEEDED" and output else None,
             "error": error_text(d) if status == "FAILED" else None,
         }
+
+    def _failure(self, arn: str) -> dict[str, Any]:
+        """error and cause from the execution's last history event, for a DescribeExecution
+        answer without them (Step Functions Local leaves them out). Best effort: {} if the
+        history cannot be read."""
+        try:
+            events = self.client.get_execution_history(executionArn=arn, reverseOrder=True, maxResults=1)["events"]
+        except Exception:
+            return {}
+        details = events[0].get("executionFailedEventDetails", {}) if events else {}
+        return {k: details[k] for k in ("error", "cause") if details.get(k)}

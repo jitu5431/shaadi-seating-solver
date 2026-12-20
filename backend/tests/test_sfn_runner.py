@@ -152,3 +152,15 @@ def test_other_step_functions_errors_are_not_hidden():
     runner = StepFunctionsRunner(Denied(), "arn:aws:states:r:1:stateMachine:s", "arn:aws:states:r:1:stateMachine:r")
     with pytest.raises(Exception, match="AccessDenied"):
         runner.describe("solve-" + "b" * 32)
+
+
+def test_a_failure_without_error_or_cause_is_read_from_the_last_history_event():
+    cause = json.dumps({"errorMessage": "There is no event 'nope'.", "errorType": "WorkflowError", "stackTrace": []})
+
+    class LocalStyle(StubClient):  # Step Functions Local's DescribeExecution has no error or cause
+        def get_execution_history(self, executionArn, reverseOrder, maxResults):
+            assert executionArn.endswith(":execution:s:solve-" + "a" * 32) and reverseOrder and maxResults == 1
+            return {"events": [{"type": "ExecutionFailed", "executionFailedEventDetails": {"error": "WorkflowError", "cause": cause}}]}
+
+    runner = StepFunctionsRunner(LocalStyle(status="FAILED"), "arn:aws:states:r:1:stateMachine:s", "arn:aws:states:r:1:stateMachine:r")
+    assert runner.describe("solve-" + "a" * 32)["error"] == "There is no event 'nope'."
