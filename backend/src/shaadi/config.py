@@ -1,9 +1,14 @@
 """Scoring weights for the seating solver, kept in one place so they are easy to tune.
 
-A plan's score is a penalty: lower is better. Each broken hard rule costs
-``hard_violation``, which outweighs any realistic total of soft penalties, so
-the solver always fixes hard rules first. The soft weights only matter relative
-to each other: doubling one makes the solver care twice as much about it.
+Hard rules are never traded against soft goals. In standard mode a plan is valid
+only if every guest has exactly one table, no table is over its seat-equivalent
+capacity, every wheelchair user is at an accessible table, every apart pair is at
+different tables, and no elder is at a draughty table. The solver enforces these
+as constraints, and an independent validator checks every final plan.
+
+For a valid plan the solver minimises (lower is better):
+
+    total = elder_not_warm_penalty + party_split_penalty + seat_imbalance_penalty
 
 Tune by making a new ``Weights``, for example ``Weights(party_split=80)``;
 ``DEFAULT_WEIGHTS`` is used when none is given.
@@ -18,32 +23,41 @@ from .models import ELDER_AGE
 
 @dataclass(frozen=True)
 class Weights:
-    # Per broken hard rule: an over-full table, a wheelchair user at a table that
-    # is not accessible, or two guests with an apart rule at the same table.
+    # Per hard-rule violation. A final plan never has one; this weight is kept for
+    # diagnostics and for scoring invalid intermediate states during the search.
     hard_violation: int = 10_000
 
-    # Per elder seated at a draughty table.
+    # Elder at a draughty table. Not used in standard mode, where that is forbidden.
+    # Kept for a relaxed mode that must be switched on explicitly (it does not exist
+    # yet); there an elder at a draughty table would pay
+    # elder_draughty + elder_not_warm * priority.
     elder_draughty: int = 500
 
-    # Per elder not at a warm table, multiplied by that elder's priority (see
-    # elder_priority), so the oldest guests get the scarce warm tables first.
-    # A draughty table is also "not warm", so an elder there pays both penalties.
+    # Elder at a normal table: this times the elder's priority (see elder_priority).
+    # An elder at a warm table costs 0.
     elder_not_warm: int = 40
 
-    # Per extra table a party is spread across: one table costs 0, two cost 1x,
-    # three cost 2x.
+    # Party split: this times (distinct tables the party sits at - 1).
+    # One table 0, two tables 60, three 120, four 180.
     party_split: int = 60
 
-    # Per seat of uneven filling between tables, so tables fill evenly rather
-    # than some packed and some half empty. The exact measure is set by the
-    # scoring code.
+    # Seat imbalance, as squared loads normalised so the most even split costs 0:
+    #   S = seat-equivalents seated (wheelchair users count WHEELCHAIR_SEATS)
+    #   N = tables available for seating, empty ones included
+    #   q, r = divmod(S, N)
+    #   minimum_squared_load = (N - r) * q**2 + r * (q + 1)**2
+    #   penalty = seat_imbalance * (sum of load**2 over all tables - minimum_squared_load)
+    # Moving k seat-equivalents from table A to table B changes the penalty by
+    #   seat_imbalance * ((load_A - k)**2 + (load_B + k)**2 - load_A**2 - load_B**2)
+    # This assumes equal table capacities; capacity-aware balancing replaces it if
+    # tables of different sizes are introduced.
     seat_imbalance: int = 2
 
     # Elder priority rises by 1 for every this many years past ELDER_AGE.
     elder_priority_step_years: int = 5
 
     def elder_priority(self, age: int) -> int:
-        """0 below ELDER_AGE; 1 at 70-74, 2 at 75-79, 3 at 80-84, and so on."""
+        """0 below ELDER_AGE, otherwise 1 + (age - 70) // 5: 1 at 70-74, 2 at 75-79, 3 at 80-84."""
         if age < ELDER_AGE:
             return 0
         return 1 + (age - ELDER_AGE) // self.elder_priority_step_years

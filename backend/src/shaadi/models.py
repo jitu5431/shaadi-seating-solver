@@ -3,9 +3,11 @@
 Domain rules that live here:
 
 * Elders are guests aged ``ELDER_AGE`` (70) or more. ``Guest.is_elder`` is
-  always derived from ``age``, so the two can never disagree.
+  always derived from ``age``, so the two can never disagree. In standard mode
+  an elder never sits at a draughty table.
 * A wheelchair user takes ``WHEELCHAIR_SEATS`` (2) seat-equivalents at a table
-  and may only sit at an accessible table.
+  and may only sit at an accessible table. That figure is a configurable venue
+  modelling assumption: see ``WHEELCHAIR_SEATS``.
 """
 
 from __future__ import annotations
@@ -20,7 +22,13 @@ ELDER_AGE = 70
 """Guests this age or older are elders."""
 
 WHEELCHAIR_SEATS = 2
-"""Seat-equivalents a wheelchair user takes at a table."""
+"""Seat-equivalents a wheelchair user takes at a table.
+
+A configurable venue modelling assumption: a wheelchair needs about the space of
+two chairs at a round table of 10. Seat counts, validation, table loads and the
+seat-imbalance score all read this one constant, so changing it here changes it
+everywhere.
+"""
 
 Zone = Literal["warm", "normal", "draughty"]
 ZONES: tuple[str, ...] = ("warm", "normal", "draughty")
