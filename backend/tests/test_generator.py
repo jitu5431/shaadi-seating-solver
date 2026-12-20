@@ -21,10 +21,23 @@ def test_guest_and_party_counts(event):
 def test_table_layout(event):
     assert len(event.tables) == 46
     assert all(t.capacity == 10 for t in event.tables)
+    assert event.total_seats == 460
     assert Counter(t.zone for t in event.tables) == {"warm": 6, "normal": 32, "draughty": 8}
+
+
+def test_five_accessible_tables_two_warm_none_draughty(event):
     accessible = [t for t in event.tables if t.accessible]
-    assert len(accessible) == 4
-    assert Counter(t.zone for t in accessible) == {"warm": 1, "normal": 3}
+    assert [t.id for t in accessible] == ["T01", "T02", "T07", "T15", "T23"]
+    assert Counter(t.zone for t in accessible) == {"warm": 2, "normal": 3}
+    t02 = event.table_by_id()["T02"]
+    assert (t02.x, t02.y, t02.zone, t02.accessible) == (20.0, 12.0, "warm", True)
+
+
+def test_every_accessible_table_is_beside_the_step_free_route(event):
+    assert gen.STEP_FREE_ROUTE[0] == gen.MAIN_ENTRANCE
+    for t in event.tables:
+        if t.accessible:
+            assert gen.distance_to_step_free_route(t.x, t.y) <= gen.STEP_FREE_REACH, t.id
 
 
 def test_elders_and_wheelchair_users(event):

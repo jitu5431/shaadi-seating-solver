@@ -13,6 +13,7 @@ The same seed always produces the same event.
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import sys
 from pathlib import Path
@@ -42,14 +43,25 @@ UNCLES = ("Uncle Rakesh", "Uncle Mahesh")
 PARTY_SIZE_WEIGHTS = {1: 7, 2: 20, 3: 20, 4: 24, 5: 15, 6: 8, 7: 4, 8: 2}
 
 # Hall plan in metres. The stage is along the top wall with heaters beside it,
-# the dance floor is in front of the stage, the main entrance is in the middle
-# of the bottom wall at (45, 72), and a step-free aisle runs down the left wall.
+# the dance floor is in front of the stage, and the main entrance (level, with a
+# ramp) is in the middle of the bottom wall.
+MAIN_ENTRANCE = (45.0, 72.0)
 COLUMNS = (10, 20, 30, 40, 50, 60, 70, 80)
 ROWS = (12, 22, 32, 42, 52, 62)
 DANCE_FLOOR = {(40, 12), (50, 12)}
 WARM_ROW = 12  # front row, by the stage heaters: 6 tables
 DRAUGHTY = {(x, y) for x in (30, 40, 50, 60) for y in (52, 62)}  # 8 tables nearest the entrance
-ACCESSIBLE = {(10, 12), (10, 22), (10, 32), (10, 42)}  # on the step-free aisle: 1 warm, 3 normal
+
+# Accessible tables: T01 (10, 12) and T02 (20, 12) are warm; T07 (10, 22),
+# T15 (10, 32) and T23 (10, 42) are normal. None is in the draughty zone.
+ACCESSIBLE = {(10, 12), (20, 12), (10, 22), (10, 32), (10, 42)}
+
+# Step-free route for wheelchairs, as a path of (x, y) points: in at the main
+# entrance, along the back aisle (y = 68), up the left aisle (x = 4), then along
+# the front aisle between the stage and the first row (y = 6) to T02.
+# Every accessible table is within STEP_FREE_REACH metres of this route.
+STEP_FREE_ROUTE = (MAIN_ENTRANCE, (45.0, 68.0), (4.0, 68.0), (4.0, 6.0), (24.0, 6.0))
+STEP_FREE_REACH = 6.5
 
 MALE_NAMES = [
     "Aarav", "Aditya", "Ajay", "Akash", "Amit", "Anand", "Anil", "Arjun", "Ashok", "Deepak",
@@ -71,8 +83,19 @@ SURNAMES = [
 ]
 
 
+def distance_to_step_free_route(x: float, y: float) -> float:
+    """Shortest distance in metres from (x, y) to the step-free route."""
+    best = math.inf
+    for (x1, y1), (x2, y2) in zip(STEP_FREE_ROUTE, STEP_FREE_ROUTE[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        length_sq = dx * dx + dy * dy
+        t = 0.0 if length_sq == 0 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / length_sq))
+        best = min(best, math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)))
+    return best
+
+
 def build_tables() -> list[Table]:
-    """46 tables of 10: 6 warm, 8 draughty, 32 normal; 4 accessible (1 warm, 3 normal)."""
+    """46 tables of 10: 6 warm, 32 normal, 8 draughty; 5 accessible (2 warm, 3 normal)."""
     tables: list[Table] = []
     for y in ROWS:
         for x in COLUMNS:
@@ -205,6 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     save_event(event, args.out)
 
     zones = {z: sum(t.zone == z for t in event.tables) for z in ("warm", "normal", "draughty")}
+    accessible = [t for t in event.tables if t.accessible]
+    accessible_zones = ", ".join(
+        f"{sum(t.zone == z for t in accessible)} {z}" for z in ("warm", "normal", "draughty") if any(t.zone == z for t in accessible)
+    )
     print(f"Wrote {args.out} (seed {args.seed})")
     print(
         f"{len(event.guests)} guests in {len(event.parties())} parties; "
@@ -213,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"{len(event.tables)} tables: {zones['warm']} warm, {zones['normal']} normal, {zones['draughty']} draughty; "
-        f"{sum(t.accessible for t in event.tables)} accessible"
+        f"{len(accessible)} accessible ({accessible_zones})"
     )
     print(check_feasibility(event))
     return 0
