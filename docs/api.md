@@ -13,7 +13,7 @@ This is the contract the frontend follows. Every example below is a real request
 ## Conventions
 
 - **JSON in, JSON out.** Send `Content-Type: application/json` with a body. Responses are always JSON.
-- **CORS.** `CORS_ALLOW_ORIGIN` is `*` (the dev server's default) or a comma-separated list of exact origins. A request from a listed origin gets that origin back in `Access-Control-Allow-Origin` (with `Vary: Origin`), for `GET`, `POST` and `OPTIONS` with the `content-type` header; a request from any other origin gets no CORS headers, so a browser keeps the answer from the page. `sam local` allows the local frontend's origins (`backend/env.local.json`). On AWS, API Gateway answers CORS itself and allows only the stack's `AllowedOrigin` parameter, the web app's URL, never `*`. CORS protects browsers' users; it is not authentication.
+- **CORS.** `CORS_ALLOW_ORIGIN` is `*` (the dev server's default) or a comma-separated list of exact origins. A request from a listed origin gets that origin back in `Access-Control-Allow-Origin` (with `Vary: Origin`), for `GET`, `POST` and `OPTIONS` with the `content-type` header; a request from any other origin gets no CORS headers, so a browser keeps the answer from the page. In `sam local`, the handlers' answers allow the local frontend's origins (`backend/env.local.json`), but the SAM CLI answers the browser's preflight (`OPTIONS`) itself, from the template's CORS configuration, which allows only the `AllowedOrigin` parameter's default, `http://localhost:5173`: open the page at that address, not at `127.0.0.1`. On AWS, API Gateway answers CORS itself and allows only the stack's `AllowedOrigin` parameter, the web app's URL, never `*`. CORS protects browsers' users; it is not authentication.
 - **Event ids** (`{eventId}`) are 1 to 64 letters, digits, `-` or `_`.
 - **Field names.** Fields the API adds are camelCase (`eventId`, `parentVersion`). The solver's own structures (`metrics`, `diff`, guests, tables and rules) keep their snake_case keys.
 - **Times** are ISO 8601 in UTC, e.g. `2026-12-19T17:48:12Z`.
@@ -31,6 +31,8 @@ This is the contract the frontend follows. Every example below is a real request
 | `RUNNING` | Still working. `result` and `error` are `null`. |
 | `SUCCEEDED` | Done. `result` says which plan version was saved. Fetch it with `GET /events/{eventId}/plans/latest`. |
 | `FAILED` | `error` is a sentence for the organiser that says why, and what happened to the data. Usually nothing was saved and the previous plan is unchanged. Only a failure while saving leaves that unknown, and then `error` says so: reload the latest plan to check before trying again. |
+
+In `sam local` (and in any Lambda function with `WORKFLOW_BACKEND=local`) the function runs the whole workflow before it answers, because a Lambda function cannot keep working after its response: the `202` then comes once the run has finished, and the first poll finds its end state.
 
 Each run makes several independent, seeded **attempts** in parallel and keeps the best. On this machine the attempts run in worker processes. On AWS, the state machines in `backend/statemachines/` run them in a Map state (checked locally; not deployed yet).
 
@@ -68,7 +70,7 @@ On AWS, API Gateway allows 1 request a second, in bursts of up to 2, on each rou
 | `access` | Where | Rules |
 |---|---|---|
 | `open` | The dev server, `sam local`, the tests | Any event can be seeded, solved and given late RSVPs. |
-| `sessions` | The AWS stack (`backend/template.yaml`) | Each visitor works on an own copy of the sample from `POST /sessions`, under an unguessable id (`session-` and 24 hex digits) that works like a private link. Solves and RSVPs work only on such copies; every other event is read-only (403). Seeding is for the organiser only: API Gateway lets through only requests signed with IAM credentials, and the handler checks again. |
+| `sessions` | The AWS stack (`backend/template.yaml`) | Each visitor works on their own copy of the sample from `POST /sessions`, under an unguessable id (`session-` and 24 hex digits) that works like a private link. Solves and RSVPs work only on such copies; every other event is read-only (403). Seeding is for the organiser only: API Gateway lets through only requests signed with IAM credentials, and the handler checks again. |
 
 A copy's data expires 7 days after it was written (`expiresAt`): DynamoDB's TTL deletes expired items, usually within a few days of that.
 

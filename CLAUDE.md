@@ -141,6 +141,16 @@ Use 104 as the quality target:
 - Always report the heuristic's actual score and its gap to 104.
 - Never claim optimality, or a benchmark result that was not measured.
 
+## Security, logging and the demo (Step 10)
+
+- **Access.** On AWS, `DEMO_ACCESS=sessions` (`backend/template.yaml`): each visitor works on their own copy of the sample from `POST /sessions` (`session-` and 24 hex digits, expiring after 7 days). Solves and RSVPs on any other event answer 403. Seeding needs a request signed with IAM credentials: API Gateway's `AWS_IAM` authorizer, checked again in the handler. Locally (`backend/env.local.json`, the dev server, the tests) access is `open`. Throttling is not authentication.
+- **CORS.** One exact origin, the `AllowedOrigin` parameter; never `*` on AWS. sam local answers the browser's preflight itself and allows only that parameter's default, `http://localhost:5173`.
+- **Errors.** Never show users stack traces, file paths, credentials or exception text. A failed run says what happened to the data, and says so when a save's outcome is unknown. A time limit never causes a "cannot be seated" answer.
+- **Retries.** The page retries only GETs, with bounded exponential backoff and jitter, and never retries a POST by itself. A retried plan save by the same execution is idempotent.
+- **Logs.** One JSON line per request and per workflow step, with only the fields allowed in `backend/src/shaadi/logs.py`. Never log bodies, guest names, ages or mobility, headers, credentials, tokens or invitation links, and never log inside the optimisation loops.
+- **Demo reset.** `scripts/reset_demo.py` resets one event in DynamoDB Local only. It refuses any other endpoint, never creates or deletes tables, and leaves other events alone.
+- **Demo runs and screenshots** use sam local and DynamoDB Local (`scripts/demo_run.sh`, `frontend/playwright.demo.config.ts`), never CI or the in-memory dev server. Report only measured numbers; never hard-code demo metrics.
+
 ## Commit rules
 
 - Make small commits with conventional messages: `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`.
