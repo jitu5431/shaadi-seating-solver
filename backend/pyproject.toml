@@ -3,8 +3,24 @@
 #
 #   cd backend
 #   python3.12 -m venv .venv
-#   .venv/bin/pip install -r requirements-dev.txt
+#   .venv/bin/pip install -r requirements-dev.txt     # pytest, plus this package in editable mode
 #   .venv/bin/pytest
+#
+# Then, from the repo root:
+#   backend/.venv/bin/python -m shaadi.cli solve data/sample_event.json --seed 1 --seconds 20
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shaadi"
+version = "0.1.0"
+description = "Seat wedding guests under hard rules and soft preferences."
+requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
