@@ -18,6 +18,7 @@ Who does each item:
 | API handlers | 95 handler tests with API Gateway v2 event fixtures. The examples in `docs/api.md` run as contract tests. `sam local start-api` runs the real handlers in the Lambda Python 3.12 arm64 image against DynamoDB Local, and the end-to-end HTTP test passes through it. | The real API Gateway in front of them: routes, CORS, throttling, payload limits. In sam local the API functions run the workflow themselves (`WORKFLOW_BACKEND=local`), so starting a real state machine is checked only on AWS. |
 | Template | cfn-lint 1.64.0, `sam validate --lint` and `sam build` pass offline. | `sam deploy`, IAM permissions, quotas. |
 | Solver | 400-guest sample, 4 attempts of 5 s in parallel: total soft penalty 104 (gap 0) on this machine. | Speed on Lambda (arm64): an attempt that runs out of time stops with `stopped_by: "time"` and may score worse. |
+| Web UI | Vitest component and page tests against the `docs/api.md` examples. Playwright end-to-end tests against the real local API: a plan, a late RSVP and its comparison, a party that cannot be seated, search and print. `npm ci` and the production build. | The Amplify build, the page on its Amplify URL calling the real API (F1 to F3), and the run times on AWS. Every time the page shows is measured in the browser; the local figures say so. |
 
 ## 0. Offline work before deploying
 
@@ -132,9 +133,37 @@ What the local runs do not show, and why:
 
 ## 5. Frontend on Amplify Hosting (you, then Claude)
 
-- [ ] **F1.** In the Amplify console, connect the GitHub repo with app root `frontend/` (build: `npm ci` then `npm run build`; output: `dist`; Node 22). Set the environment variable `VITE_API_URL` to the stack's `ApiUrl` output. Vite builds it into the page, so redeploy after changing it. See `frontend/README.md`.
-- [ ] **F2.** Deploy. On the Amplify URL, seed, solve and an RSVP all work, with no CORS errors in the browser console.
-- [ ] **F3.** Limit CORS to the Amplify domain: set `AllowOrigins` in `template.yaml` and `CORS_ALLOW_ORIGIN` for the functions. Redeploy and repeat L9 with that origin and with another one.
+The build settings are in the repository: `amplify.yml` at the repository root, which Amplify reads when it builds.
+
+| Setting | Value |
+|---|---|
+| Source | The public GitHub repository, branch `main`. |
+| Monorepo | Yes. App root `frontend`. The console then sets `AMPLIFY_MONOREPO_APP_ROOT=frontend`. |
+| Build specification | `amplify.yml` from the repository. Keep the detected settings. |
+| Node.js | 22. `frontend/.nvmrc` says `22`, and the build runs `nvm install`. `frontend/.npmrc` sets `engine-strict`, so `npm ci` refuses any Node version older than 22.12 (`engines` in `package.json`). |
+| Install | `npm ci --cache .npm --prefer-offline`, from the committed `frontend/package-lock.json`. The `.npm` folder is cached between builds. |
+| Build | `npm run build`: type-check, then the Vite build. |
+| Output | `dist` under the app root, i.e. `frontend/dist`. |
+| Environment variable (required) | `VITE_API_URL` = the stack's `ApiUrl` output, e.g. `https://abc123.execute-api.ap-south-1.amazonaws.com`. |
+| Environment variables (optional) | `VITE_EVENT_ID` (default `demo`); `VITE_SOLVE_ATTEMPTS` and `VITE_SOLVE_SECONDS` (default 4 attempts of 5 s); `VITE_RSVP_ATTEMPTS` and `VITE_RSVP_SECONDS` (default 2 of 3 s). The API accepts 1 to 8 attempts of 0 to 60 s. |
+| Rewrites and redirects | None needed. There is one page, and the event comes from the query string (`?event=...`). |
+
+- Before `npm ci`, `frontend/scripts/check-api-url.mjs` stops the build if `VITE_API_URL` is unset, is not `https://`, or points at the build machine (`localhost`, `127.0.0.1`). A hosted page therefore never calls localhost. A local `npm run build` without the variable still builds: it warns, and the page says "This build has no API address".
+- Vite writes `VITE_` variables into the public JavaScript when it builds. After changing one, build again (Redeploy this version). Never put a key or a token in a `VITE_` variable: the frontend has none and needs none.
+- Checked on this machine (20 December 2026, Node 22.20.0, npm 10.9.3): `npm ci`, `npm run typecheck` and `npm run build` pass. The check script rejects an unset, `http://`, local or malformed address and accepts an `https://` one. A build without the variable contains no local address, and the built files contain no keys. **Not checked: a build on Amplify itself.**
+
+- [ ] **F1.** In the Amplify console: Create new app, GitHub, this repository, branch `main`. Tick "My app is a monorepo" and enter `frontend`. Check that the build settings shown are the repository's `amplify.yml`.
+- [ ] **F2.** Under Hosting, Environment variables, set `VITE_API_URL` to the `ApiUrl` output (section 3). Then build. In the build log, `node --version` prints v22, and the check prints "The page will call the API at https://...".
+  - If `nvm install` fails in the build image: under Build settings, Build image settings, add a live package update with Node.js version 22, and delete the `nvm install` line from `amplify.yml`.
+- [ ] **F3.** Deploy. On the Amplify URL, seed, solve and an RSVP all work, with no CORS errors in the browser console. Then run the four local demo scenarios (`frontend/README.md`) on that URL.
+- [ ] **F4.** Limit CORS to the Amplify domain: set `AllowOrigins` in `template.yaml` and `CORS_ALLOW_ORIGIN` for the functions. Redeploy and repeat L9 with that origin and with another one.
+
+What the backend still needs before the public demo (decisions in section 6):
+
+- [ ] **CORS.** `AllowOrigins` is `"*"` today (`HttpApi` in `template.yaml`). F4 limits it to the Amplify domain.
+- [ ] **No sign-in.** The API is public. Anyone with its URL can seed an event, start solves and add RSVPs, and seeding resets an event (S1).
+- [ ] **Throttling is the main protection.** `template.yaml` allows 20 requests a second (bursts of 40) per route. Seed, solve and RSVP each allow 1 a second (bursts of 2). An HTTP API cannot use AWS WAF directly (REST APIs can), so these limits and the budget alert (S2) are what stop abuse. Check them on AWS (C4).
+- [ ] **No secrets in the frontend.** The page calls the API with no key or token, and none must be added to a `VITE_` variable.
 
 ## 6. Security and cost (you decide; Claude applies)
 
