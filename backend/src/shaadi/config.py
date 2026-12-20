@@ -56,6 +56,11 @@ class Weights:
     # Elder priority rises by 1 for every this many years past ELDER_AGE.
     elder_priority_step_years: int = 5
 
+    # Late RSVP repair only: per already-seated guest the annealing moves to another
+    # table. It steers the search towards few moves; the final choice still prefers
+    # fewer moved guests outright, then the lower total penalty (see repair.py).
+    moved_guest: int = 25
+
     def elder_priority(self, age: int) -> int:
         """0 below ELDER_AGE, otherwise 1 + (age - 70) // 5: 1 at 70-74, 2 at 75-79, 3 at 80-84."""
         if age < ELDER_AGE:
