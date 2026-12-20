@@ -8,7 +8,7 @@ import pytest
 
 from shaadi import api
 from shaadi.models import Event, load_event
-from shaadi.store import DynamoStore, plain
+from shaadi.dynamo_store import DynamoStore, plain
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "data" / "sample_event.json"

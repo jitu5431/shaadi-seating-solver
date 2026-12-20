@@ -18,8 +18,9 @@ from collections.abc import Callable
 from importlib import resources
 from typing import Any
 
+from .dynamo_store import dynamo_store
 from .models import Event
-from .store import Store, dynamo_store
+from .ports import Store
 
 LOG = logging.getLogger(__name__)
 

@@ -1,4 +1,4 @@
-"""DynamoDB storage for events and plans.
+"""DynamoDB adapter for the Store port (ports.Store).
 
 Items (the keys are defined in backend/template.yaml):
 
@@ -17,19 +17,10 @@ from __future__ import annotations
 
 import os
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any
 
 from .models import Event, Guest, Rule, Table
-
-Item = dict[str, Any]
-
-
-class Store(Protocol):
-    def replace_event(self, event_id: str, event: Event) -> int: ...
-
-    def load_event(self, event_id: str) -> Event | None: ...
-
-    def latest_plan(self, event_id: str) -> Item | None: ...
+from .ports import Item
 
 
 def guest_item(event_id: str, position: int, g: Guest) -> Item:
