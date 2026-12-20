@@ -132,7 +132,7 @@ What the local runs do not show, and why:
 
 ## 5. Frontend on Amplify Hosting (you, then Claude)
 
-- [ ] **F1.** In the Amplify console, connect the GitHub repo with app root `frontend/`, and set the API base URL environment variable to `ApiUrl`. The variable's name is fixed when the frontend is built.
+- [ ] **F1.** In the Amplify console, connect the GitHub repo with app root `frontend/` (build: `npm ci` then `npm run build`; output: `dist`; Node 22). Set the environment variable `VITE_API_URL` to the stack's `ApiUrl` output. Vite builds it into the page, so redeploy after changing it. See `frontend/README.md`.
 - [ ] **F2.** Deploy. On the Amplify URL, seed, solve and an RSVP all work, with no CORS errors in the browser console.
 - [ ] **F3.** Limit CORS to the Amplify domain: set `AllowOrigins` in `template.yaml` and `CORS_ALLOW_ORIGIN` for the functions. Redeploy and repeat L9 with that origin and with another one.
 
