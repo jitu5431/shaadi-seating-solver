@@ -1,5 +1,7 @@
 # Demo checklist
 
+> This describes the first version of the page (one fixed hall). The page has since been replaced; see the README.
+
 The Winter Hacks demo video must be **under 3 minutes**. Aim for **2:35**, which leaves a margin. The words to say are in [DEMO_SCRIPT.md](DEMO_SCRIPT.md); this file has the commands and the clicks.
 
 There are two paths:

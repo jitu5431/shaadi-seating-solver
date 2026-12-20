@@ -46,19 +46,6 @@ You also need the AWS SAM CLI (CI pins 1.175.0) and Node.js 22.12 or later. `npx
 
 `.github/workflows/ci.yml` runs `scripts/test_all.sh --verbose` on every push and pull request. It uses Ubuntu 24.04, Python 3.12, the current Node.js LTS (`lts/*`) and SAM CLI 1.175.0. The job has no AWS credentials, and it keeps the logs as the `test-logs` artifact for 14 days. The badge at the top of the README shows the latest run.
 
-## The recorded demo and the screenshots
-
-These need the Path A stack running (the SAM CLI's local API and DynamoDB Local, see `docs/DEMO_CHECKLIST.md`), so neither CI nor `scripts/test_all.sh` runs them. They have their own Playwright configuration, `frontend/playwright.demo.config.ts`, which serves the page at `http://localhost:5173` against `http://127.0.0.1:3000`.
-
-```sh
-scripts/demo_run.sh run-1                      # one recorded demo run: docs/demo-runs/run-1.json
-cd frontend && SCREENSHOTS=1 npx playwright test -c playwright.demo.config.ts screenshots   # docs/screenshots/frontend/
-```
-
-- `scripts/demo_run.sh` resets the demo event (`scripts/reset_demo.py`), checks the API and the untouched sample, drives the page through the twelve demo steps (`frontend/e2e-demo/demo-run.spec.ts`), then compares DynamoDB Local's items with what the run saw (`scripts/check_demo_records.py`). The spec checks the hard rules and recomputes the score itself, from the event and the saved assignments. Results: `docs/DEMO_RESULTS.md`.
-- `frontend/e2e-demo/screenshots.spec.ts` takes the 10 screenshots from the running app. Look at every image before committing it.
-- The reset and the record check have their own tests, on moto: `backend/tests/test_reset_demo.py` (a reset restores the sample and removes only that event's plans and runs; it refuses a missing or non-local endpoint, an active run and missing tables; a partial failure is reported) and `backend/tests/test_check_demo_records.py`.
-
 ## Edge cases
 
 - **Solver** (`backend/tests/test_solver_edge_cases.py`):

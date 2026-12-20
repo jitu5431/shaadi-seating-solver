@@ -1,5 +1,7 @@
 # Demo results: three recorded local runs
 
+> This describes the first version of the page (one fixed hall). The page has since been replaced; see the README.
+
 Three complete runs of the Path A demonstration (`docs/DEMO_CHECKLIST.md`), recorded on 20 December 2026 between 05:00 and 05:02 IST. Each ran on **this machine only**: the AWS SAM CLI's local API (`sam local start-api`, the real Lambda handlers in the Lambda Python 3.12 arm64 image) and DynamoDB Local. **Nothing here was measured on AWS**; the deployed stack is measured in Step 12 (Path B).
 
 **Result: 3 of 3 runs passed every step.** All three produced the same plans, to the guest.

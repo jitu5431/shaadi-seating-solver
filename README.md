@@ -2,16 +2,24 @@
 
 [![CI](https://github.com/jishu123456789/shaadi-seating-solver/actions/workflows/ci.yml/badge.svg)](https://github.com/jishu123456789/shaadi-seating-solver/actions/workflows/ci.yml)
 
-Seats 400 guests at a winter wedding: grandparents away from the draught, room for wheelchairs, two feuding uncles at separate tables, and families kept together. When a family RSVPs at the last minute, it re-plans while moving as few already-seated guests as possible.
+Draw your wedding venue, seat every family together, and give free seats to the people waiting.
 
 Built for **AWS Winter Hacks** (17 to 20 December 2026).
 
-## Status
+![Guests seated with their families on a venue the hosts drew](docs/screenshots/app/seating.png)
 
-- **It runs end to end locally on the AWS SAM CLI and DynamoDB Local.** `sam local start-api` runs the project's real Lambda handlers in the official Lambda image for Python 3.12 (arm64), against DynamoDB Local, with the React page on top. Three recorded runs of the full demo passed every step ([docs/DEMO_RESULTS.md](docs/DEMO_RESULTS.md)).
-- **It runs on AWS.** Deployed on 20 December 2026 to ap-south-1: API Gateway, Lambda, Step Functions, DynamoDB, CloudWatch Logs and Amplify Hosting. On AWS the sample scores 104 (the benchmark) and the late Sharma family moves 3 guests. The checks and their results are in [docs/AWS_HANDOFF.md](docs/AWS_HANDOFF.md). To run your own copy, see [Deploy your own copy on AWS](#deploy-your-own-copy-on-aws).
+## What it does
 
-![The late RSVP's result: 99.25% of the seating preserved](docs/screenshots/frontend/07-seating-preservation.png)
+1. **Venue.** Draw your own plan: any number of floors up to six, round and long tables, eating areas, a stage, a dance floor, stairs. Drag to draw, move and resize.
+2. **Guests.** Name, age, the group they came with, and whether they use a wheelchair. Type them in or paste a list.
+3. **Seating.** One button seats everyone. Groups stay at one table, wheelchair users go only to floors they can reach, and elders get the tables kept for them.
+4. **Requests.** Share a link. People ask for a seat, and the hosts see them in priority order. When a guest does not come, the seat goes to the first person in line who fits it, and they are told by email. WhatsApp is one tap: it opens a chat with the message written.
+
+**Who comes first** (`backend/src/shaadi/desk.py`): the person's age in points, +30 for a wheelchair user, +25 when someone from their group is already seated (for a freed seat: at that very table). Ties go to whoever asked first. "Who did you come with?" is matched to a group or a guest by name; an unclear answer is never guessed.
+
+**Limits.** WhatsApp messages are not sent automatically: that needs a WhatsApp Business account. Emails need an address verified in Amazon SES, and a new AWS account can only email verified addresses until AWS lifts the SES sandbox. A wedding is kept for 7 days. Whoever has the hosts' page address can edit the plan; there are no accounts.
+
+The solver underneath was first built for a fixed 400-guest hall. The sections below describe that solver, its sample and its measured results; the API for it still works.
 
 ## The problem
 
@@ -23,15 +31,9 @@ Seating a big Indian wedding is a puzzle with hard rules and soft wishes. In the
 
 ## Screenshots
 
-| | |
+| Draw the venue | Seat requests, first in line first |
 |---|---|
-| ![Dashboard](docs/screenshots/frontend/01-dashboard.png) The dashboard, before a plan | ![Generated plan](docs/screenshots/frontend/02-generated-plan.png) A generated plan: the run, the hard rules, the quality |
-| ![Floor plan](docs/screenshots/frontend/03-floor-plan.png) The floor plan | ![Guest search](docs/screenshots/frontend/04-guest-search.png) Guest search |
-| ![Family highlight](docs/screenshots/frontend/05-family-highlight.png) A family highlighted, and why they sit there | ![Late RSVP](docs/screenshots/frontend/06-late-rsvp.png) A late RSVP |
-| ![Before and after](docs/screenshots/frontend/08-before-after.png) Before and after: only the affected tables | ![Impossible request](docs/screenshots/frontend/09-infeasible-request.png) An impossible request, explained |
-| ![Mobile](docs/screenshots/frontend/10-mobile-view.png) On a phone | ![Preservation](docs/screenshots/frontend/07-seating-preservation.png) The seating preserved |
-
-The screenshots come from the running app against sam local and DynamoDB Local, with the synthetic sample.
+| ![The venue editor](docs/screenshots/app/venue.png) | ![The request list](docs/screenshots/app/requests.png) |
 
 ## Architecture
 
@@ -199,7 +201,13 @@ macOS with Homebrew:
 brew install awscli aws-sam-cli python@3.12 node zip
 ```
 
-Node.js must be 22.12 or later (`node --version`). On Linux or Windows (WSL), install the AWS CLI v2, the AWS SAM CLI, Python 3.12 and Node.js 22 from their websites.
+Node.js must be 22.12 or later (`node --version`). On Linux, install the AWS CLI v2, the AWS SAM CLI, Python 3.12 and Node.js 22 from their websites. On Windows, in PowerShell:
+
+```powershell
+winget install Amazon.AWSCLI Amazon.SAM-CLI Python.Python.3.12 OpenJS.NodeJS.LTS
+```
+
+Then open a new **Git Bash** window for the commands below.
 
 ### 2. Create an access key in your AWS account (once, about 5 minutes)
 
@@ -216,9 +224,17 @@ cd shaadi-seating-solver
 scripts/deploy_aws.sh ~/Downloads/shaadi-deployer_accessKeys.csv
 ```
 
-The script stores the key in `~/.aws/credentials` as the profile `shaadi` (it never prints it; you can delete the `.csv` afterwards), then builds and deploys the backend, builds the page and uploads it to Amplify. The first run takes about 5 minutes. At the end it prints the page's address, `https://main.<app-id>.amplifyapp.com`. Open it and press **Generate seating plan**.
+The script stores the key in `~/.aws/credentials` as the profile `shaadi` (it never prints it; you can delete the `.csv` afterwards), then builds and deploys the backend, builds the page and uploads it to Amplify. The first run takes about 5 minutes. At the end it prints the page's address, `https://main.<app-id>.amplifyapp.com`. Open it and create a venue.
 
 After changing the code, run `scripts/deploy_aws.sh` again, without the `.csv`, to update both the backend and the page.
+
+To email people their seat, verify your address in the AWS console (**Amazon SES**, **Identities**, **Create identity**, in the same region), then deploy with it:
+
+```sh
+MAIL_FROM=you@example.com scripts/deploy_aws.sh
+```
+
+A new account is in the SES sandbox: verify the addresses you test with too, or ask for production access under **Account dashboard**.
 
 Settings, as environment variables: `REGION` (default `ap-south-1`), `PROFILE` (default `shaadi`), `STACK` and `APP_NAME` (both default `shaadi-seating-solver`). The table names are fixed, so one account and region hold one copy.
 

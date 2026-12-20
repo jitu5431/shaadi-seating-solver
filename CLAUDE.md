@@ -15,6 +15,15 @@ It seats 400 guests at a winter wedding:
 - Warm tables are scarce, so elders get them first.
 - A family that RSVPs late is kept together (one table, or two neighbouring tables) with few already-seated guests moved.
 
+## The app (changed 20 December 2026, at the user's request)
+
+The page is for any wedding, not only the sample. It has four tabs and nothing else: Venue (draw floors, tables, eating areas), Guests, Seating and Requests. Keep it simple: no scores, metrics or solver details on the page. Where this differs from the sections below, this section wins; they still govern the solver and the sample.
+
+- Code: `backend/src/shaadi/desk.py` (groups, priority, freed seats), `desk_api.py` (routes), `notify.py` (email), `frontend/src`.
+- Priority: age, +30 wheelchair, +25 group already seated, then whoever asked first. Only people without a seat are ranked.
+- The page solves with `keepGroups`, so a group is split only when no table can hold it.
+- The join code is public; the event id is the hosts' private link. Never show the event id on a `/join` route.
+
 ## Hackathon rules
 
 Breaking any of these can disqualify the entry.
@@ -149,7 +158,7 @@ Use 104 as the quality target:
 - **Retries.** The page retries only GETs, with bounded exponential backoff and jitter, and never retries a POST by itself. A retried plan save by the same execution is idempotent.
 - **Logs.** One JSON line per request and per workflow step, with only the fields allowed in `backend/src/shaadi/logs.py`. Never log bodies, guest names, ages or mobility, headers, credentials, tokens or invitation links, and never log inside the optimisation loops.
 - **Demo reset.** `scripts/reset_demo.py` resets one event in DynamoDB Local only. It refuses any other endpoint, never creates or deletes tables, and leaves other events alone.
-- **Demo runs and screenshots** use sam local and DynamoDB Local (`scripts/demo_run.sh`, `frontend/playwright.demo.config.ts`), never CI or the in-memory dev server. Report only measured numbers; never hard-code demo metrics.
+- Report only measured numbers; never hard-code demo metrics.
 
 ## Commit rules
 

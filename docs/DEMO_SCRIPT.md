@@ -1,5 +1,7 @@
 # Demo script: voiceover and screen actions
 
+> This describes the first version of the page (one fixed hall). The page has since been replaced; see the README.
+
 A 2 minute 35 second voiceover for the Winter Hacks demo video: about 350 words, at about 140 words a minute, with pauses for the clicks. The commands and the screen set-up are in [DEMO_CHECKLIST.md](DEMO_CHECKLIST.md).
 
 **About the numbers.** Every figure below is what the three recorded local runs produced ([DEMO_RESULTS.md](DEMO_RESULTS.md)): score 104, 3 guests moved, 397 unchanged, 99.25% preserved, no elder or wheelchair user moved, no hard violation. Say them only if your recorded run shows the same. The rehearsal (`scripts/demo_run.sh rehearsal`) tells you beforehand; if a number differs, say the number on your screen. For Path B, use the numbers of the run on AWS.
