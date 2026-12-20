@@ -13,7 +13,7 @@ It seats 400 guests at a winter wedding:
 - Two uncles sit at separate tables.
 - Families stay together.
 - Warm tables are scarce, so elders get them first.
-- A family that RSVPs late is added with as few already-seated guests moved as possible.
+- A family that RSVPs late is kept together (one table, or two neighbouring tables) with few already-seated guests moved.
 
 ## Hackathon rules
 
@@ -113,11 +113,16 @@ The weights are in `backend/src/shaadi/config.py` (`Weights`, `DEFAULT_WEIGHTS`)
 
 ## Late RSVP replanning
 
-- Preserve the existing seating first. Compare valid repaired plans lexicographically by `(existing guests moved, total soft penalty)`.
+- Compare valid repaired plans lexicographically, in this priority order:
+  1. Hard rules: every repaired plan must be valid.
+  2. Elders and wheelchair users moved: never move them, or make them worse off, unless there is no other way.
+  3. The late family's tables: one table, else two close tables, else more. One or two tables only count when at most 6 already-seated guests move (`KEEP_TOGETHER_MAX_MOVES` in `config.py`). Two tables are close when they are no farther apart than 1.5 times the smallest distance between two tables in the hall (`CLOSE_TABLES_FACTOR`): side by side or diagonal neighbours.
+  4. Existing guests moved: fewest first.
+  5. Total soft penalty, then the solve tie-breakers.
 - "Moved" counts only previously seated guests whose table changes. New arrivals and cancelled guests never count.
-- Try direct insertion first, then localised moves, swaps and displacement chains. Only after those, try a wider re-optimisation.
-- Never move elders or wheelchair users unless there is no other way. The full comparison is therefore `(elders and wheelchair users moved, existing guests moved, total soft penalty)`.
-- Inside the annealing, each moved seated guest costs 25 (`Weights.moved_guest`). This steers the search towards few moves; it does not replace the lexicographic comparison.
+- First try to keep the late family together. To make room, move only whole parties with no elder and no wheelchair user that sit together at one table, each whole to the free seats where it costs least, so single adults and small parties go first. Never split an existing family to make room.
+- If the family cannot be kept at one table or two close tables within 6 moves, try direct insertion, then localised moves, swaps and displacement chains. Only after those, try a wider re-optimisation.
+- Inside the annealing, each moved seated guest costs 8 (`Weights.moved_guest`). This steers the search towards few moves; it does not replace the lexicographic comparison.
 - Never discard the previous valid plan when a request cannot be accommodated. Report why instead.
 - Code: `backend/src/shaadi/repair.py`. CLI: `python -m shaadi.cli rsvp plan.json --party 'Sharma family' --size 5`, where `plan.json` comes from `solve --out`.
 
