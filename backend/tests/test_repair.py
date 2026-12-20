@@ -79,12 +79,65 @@ def test_a_late_family_is_kept_at_one_table_by_moving_whole_small_parties(seated
     _assert_nobody_worse_off(event, plan, result)
 
 
-def test_falls_back_to_direct_insertion_when_the_family_cannot_be_kept_together(seated):
-    # In this plan no table has 3 free seats, so no party of 3 or more can move whole, and the
-    # accessible tables and their neighbours cannot make room for the Sharma family at one or
-    # two close tables without moving elders or wheelchair users. Nobody moves instead.
+def _free_seats(event: Event, assignments: dict[str, str]) -> dict[str, int]:
+    seats = {g.id: g.seats for g in event.guests}
+    free = {t.id: t.capacity for t in event.tables}
+    for gid, table in assignments.items():
+        free[table] -= seats[gid]
+    return free
+
+
+def test_a_chain_of_moves_keeps_the_family_together_when_no_table_has_room_for_a_party(seated):
+    # In this plan no table has 3 free seats, so a party of 3 can only move whole along a chain:
+    # a smaller party first leaves the table it goes to.
     event, plan = seated
+    assert max(_free_seats(event, plan.assignments).values()) < 3
     family = make_party(event, "Sharma family", 5, ages=[72, 45, 43, 12, 9], wheelchair=1)
+    result = repair(plan, event, family, seed=1, iterations=ITERATIONS)
+    assert result.stage == "keeping the party together (2 close tables)"
+    assert result.plan.metrics["together_rank"] == 1
+    assert result.diff["moved_count"] <= KEEP_TOGETHER_MAX_MOVES
+    _assert_nobody_worse_off(event, plan, result)
+    moved_parties: dict[str, set[str]] = {}
+    party_of = {g.id: g.party_id for g in event.guests}
+    for move in result.diff["moved"]:
+        moved_parties.setdefault(party_of[move["guest"]], set()).add(move["guest"])
+    sizes = {pid: sum(1 for g in event.guests if g.party_id == pid) for pid in moved_parties}
+    assert all(len(moved) == sizes[pid] for pid, moved in moved_parties.items())  # whole parties only
+    assert max(sizes.values()) >= 3 and len(moved_parties) >= 2  # a party of 3 or more, after another
+
+
+def test_a_chain_moves_a_party_to_a_table_that_a_smaller_party_leaves_first():
+    # A1 is the only accessible table. Party X (3) must leave it for the wheelchair user, but no
+    # table has 3 free seats. Y (2) leaves N1 for N2, then X takes N1: 5 guests moved.
+    tables = [
+        Table(id="A1", capacity=4, accessible=True, x=0.0, y=0.0),
+        Table(id="N1", capacity=4, x=10.0, y=0.0),
+        Table(id="N2", capacity=4, x=20.0, y=0.0),
+    ]
+    seating = {
+        "A1": [_guest(f"x{i}", "PX") for i in range(3)],
+        "N1": [_guest("y0", "PY"), _guest("y1", "PY"), _guest("z0", "PZ")],
+        "N2": [_guest("w0", "PW"), _guest("w1", "PW")],
+    }
+    event = Event(guests=[g for guests in seating.values() for g in guests], tables=tables, rules=[])
+    plan = Plan(status="solved", assignments={g.id: t for t, guests in seating.items() for g in guests})
+    result = repair(plan, event, [_guest("late", "PL", wheelchair=True)], seed=1, iterations=ITERATIONS)
+    assert result.stage == "keeping the party together (1 table)"
+    after = result.plan.assignments
+    assert after["late"] == "A1"
+    assert {after[f"x{i}"] for i in range(3)} == {"N1"} and {after["y0"], after["y1"]} == {"N2"}
+    assert after["z0"] == "N1" and {after["w0"], after["w1"]} == {"N2"}
+    assert result.diff["moved_count"] == 5
+    assert verify_plan(result.event, after) == []
+
+
+def test_falls_back_to_direct_insertion_when_the_family_cannot_be_kept_together(seated):
+    # Both wheelchair users need accessible tables, which elders' and wheelchair users' families
+    # hold; they never move. Moving the other parties there frees at most 3 seat-equivalents at
+    # any accessible table: too few for this family at one table or at two close tables.
+    event, plan = seated
+    family = make_party(event, "Kapoor family", 5, ages=[75, 70, 40, 38, 10], wheelchair=2)
     result = repair(plan, event, family, seed=1, iterations=ITERATIONS)
     assert result.stage == "direct insertion"
     assert result.diff["moved"] == [] and result.diff["moved_count"] == 0

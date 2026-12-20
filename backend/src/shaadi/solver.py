@@ -986,10 +986,12 @@ class _Search:
         tables no farther apart than ``close``, moving at most ``max_moved`` seated guests.
 
         Only whole parties with no elder and no wheelchair user, sitting together at one table,
-        move to make room, each whole to the legal table with room where it costs least. So no
-        family is split and no elder or wheelchair user moves. Prefers one table, then two, then
-        the fewest guests moved, then the lowest cost, then the nearest tables. Returns the
-        tables used, with the costs recounted, or [] with nothing changed if no way fits."""
+        move to make room, each whole (see _party_route): to the legal table with room where it
+        costs least, or, when no table has room for it, along a chain, to a table that smaller
+        such parties first leave. Every guest in a chain counts as moved. So no family is split
+        and no elder or wheelchair user moves. Prefers one table, then two, then the fewest
+        guests moved, then the lowest cost, then the nearest tables. Returns the tables used,
+        with the costs recounted, or [] with nothing changed if no way fits."""
         T = self.T
         # New guests with the same seats, legal tables and apart partners are interchangeable.
         kinds: dict[tuple[int, tuple[int, ...], tuple[int, ...]], list[int]] = {}
@@ -1000,29 +1002,38 @@ class _Search:
         sizes = [self.seats[grp[0]] for grp in groups]
         total = sum(self.seats[m] for m in new)
 
-        # Seated parties that may make room: no elder, no wheelchair user, all at one table,
-        # and some other table with room for the whole party.
-        movers: list[list[int]] = [[] for _ in range(T)]
-        for p, pc in enumerate(self.pseats):
-            mem = self.members[p]
-            if len(pc) == 1 and len(mem) <= max_moved and not any(self.protected[m] for m in mem):
-                if self._party_destination(p, set()) >= 0:
-                    movers[next(iter(pc))].append(p)
+        # Seated parties that may make room at their table t: no elder, no wheelchair user, all
+        # at t, and a way to move whole within the limit; extra[p] counts the guests its chain
+        # also moves (0 when it moves straight to a table with room). Found per table, as needed.
+        extra: dict[int, int] = {}
         options: dict[int, list[tuple[int, int, tuple[int, ...]]]] = {}
+
+        def movers(t: int) -> list[int]:
+            found: list[int] = []
+            for p in sorted(self.table_parties[t]):
+                mem = self.members[p]
+                if len(self.pseats[p]) == 1 and len(mem) <= max_moved and not any(self.protected[m] for m in mem):
+                    route = self._party_route(p, {t}, max_moved - len(mem))
+                    if route is not None:
+                        extra[p] = route[0]
+                        found.append(p)
+            return found
 
         def room(t: int, k: int) -> tuple[int, list[tuple[int, ...]]]:
             """Fewest guests to move so k more seat-equivalents fit at t, and every way to do it."""
             if t not in options:
                 found: list[tuple[int, int, tuple[int, ...]]] = []
+                here = movers(t)
 
                 def walk(i: int, moved: int, freed: int, chosen: tuple[int, ...]) -> None:
-                    if i == len(movers[t]):
+                    if i == len(here):
                         found.append((moved, freed, chosen))
                         return
                     walk(i + 1, moved, freed, chosen)
-                    q = movers[t][i]
-                    if moved + len(self.members[q]) <= max_moved:
-                        walk(i + 1, moved + len(self.members[q]), freed + self.party_seats[q], (*chosen, q))
+                    q = here[i]
+                    cost = len(self.members[q]) + extra[q]
+                    if moved + cost <= max_moved:
+                        walk(i + 1, moved + cost, freed + self.party_seats[q], (*chosen, q))
 
                 walk(0, 0, 0, ())
                 options[t] = sorted(found)
@@ -1062,20 +1073,23 @@ class _Search:
                             second = [m for n, grp in zip(c, groups) for m in grp[n:]]
                             plans.append((2, m1 + m2, [(t1, first, w1), (t2, second, w2)]))
 
+        # A level's guests moved is at most what its chains planned: a chain may turn out
+        # shorter once earlier moves have made room. So the actual count ranks first in a level.
         for level in sorted({(n, moved) for n, moved, _ in plans}):
-            best: tuple[float, float] | None = None
-            choice: tuple[list[Part], tuple[tuple[int, ...], ...]] | None = None
+            best: tuple[int, float, float] | None = None
+            choice: tuple[list[Part], tuple[tuple[int, ...], ...], dict[int, int]] | None = None
             for n, moved, parts in plans:
                 if (n, moved) != level:
                     continue
                 for combo in itertools.product(*(ways for _, _, ways in parts)):
-                    done = self._seat_parts(parts, combo)
+                    done = self._seat_parts(parts, combo, extra)
                     if done is None:
                         continue
-                    key = (self._repair_key()[2], self.dist[parts[0][0]][parts[-1][0]])
+                    _, actual, soft = self._repair_key()
+                    key = (actual, soft, self.dist[parts[0][0]][parts[-1][0]])
                     self._unseat_parts(*done)
                     if best is None or key < best:
-                        best, choice = key, (parts, combo)
+                        best, choice = key, (parts, combo, extra)
             if choice is not None:
                 self._seat_parts(*choice)
                 self._recount()
@@ -1083,23 +1097,22 @@ class _Search:
         return []
 
     def _seat_parts(
-        self, parts: Sequence[tuple[int, list[int], Any]], combo: Sequence[tuple[int, ...]]
+        self, parts: Sequence[tuple[int, list[int], Any]], combo: Sequence[tuple[int, ...]], extra: Mapping[int, int]
     ) -> tuple[list[tuple[int, int]], list[int]] | None:
-        """Move the parties in combo (one tuple per part) away from the part's table, then seat
+        """Move the parties in combo (one tuple per part) away from the part's table, each along
+        a route that moves at most extra[p] more guests and avoids every part's table, then seat
         each part's new guests at its table. Returns (moves, seated) to undo, or None with
         nothing changed if a party has nowhere to go or a guest does not fit."""
         targets = {t for t, _, _ in parts}
         moves: list[tuple[int, int]] = []
-        for (t, _, _), chosen in zip(parts, combo):
+        for chosen in combo:
             for p in chosen:
-                u = self._party_destination(p, targets)
-                if u < 0:
+                route = self._party_route(p, targets, extra[p])
+                if route is None:
                     self._undo(moves)
                     return None
-                for m in self.members[p]:
-                    self._unplace(m)
-                    self._place(m, u)
-                    moves.append((m, t))
+                for q, u in route[1]:
+                    moves.extend(self._move_party(q, u))
         seated: list[int] = []
         for t, mem, _ in parts:
             for m in mem:
@@ -1114,6 +1127,87 @@ class _Search:
         for m in reversed(seated):
             self._unplace(m)
         self._undo(moves)
+
+    def _move_party(self, p: int, u: int) -> list[tuple[int, int]]:
+        """Move party p (all at one table) whole to table u. Returns the moves, (guest, table it
+        left), for _undo."""
+        moves: list[tuple[int, int]] = []
+        for m in self.members[p]:
+            moves.append((m, self.tab[m]))
+            self._unplace(m)
+            self._place(m, u)
+        return moves
+
+    def _party_route(self, p: int, avoid: set[int], budget: int) -> tuple[int, list[tuple[int, int]]] | None:
+        """How party p (all at one table) moves whole, never to a table in avoid: (guests the
+        route moves besides p, [(party, table), ...] in order), or None if it cannot.
+
+        Straight to the table _party_destination picks when one has room. Otherwise a chain of
+        moves: first smaller parties with no elder and no wheelchair user, all at one table u,
+        leave u, each straight to the table _party_destination picks for it; then p moves to u.
+        Those parties hold at most ``budget`` guests. The fewest guests moved wins, then the
+        lowest cost (the move costs and the seat imbalance), then the nearest table u."""
+        direct = self._party_destination(p, avoid)
+        if direct >= 0:
+            return 0, [(p, direct)]
+        a, s = self.tab[self.members[p][0]], self.party_seats[p]
+        best: tuple[tuple[int, int, float, int], list[tuple[int, int]]] | None = None
+        for u in self.party_legal[p]:
+            # A party with no elder and no wheelchair user frees one seat-equivalent per guest.
+            if u == a or u in avoid or self.load[u] + s - self.cap[u] > budget:
+                continue
+            helpers = [
+                r
+                for r in sorted(self.table_parties[u])
+                if len(self.pseats[r]) == 1
+                and len(self.members[r]) <= budget
+                and not any(self.protected[m] for m in self.members[r])
+            ]
+            for n in range(1, len(helpers) + 1):
+                for chosen in itertools.combinations(helpers, n):
+                    guests = sum(len(self.members[r]) for r in chosen)
+                    if guests > budget:
+                        continue
+                    chain = self._chain(p, u, chosen, avoid)
+                    if chain is not None:
+                        key = (guests, chain[0], self.dist[a][u], u)
+                        if best is None or key < best[0]:
+                            best = (key, chain[1])
+        return None if best is None else (best[0][0], best[1])
+
+    def _chain(
+        self, p: int, u: int, helpers: Sequence[int], avoid: set[int]
+    ) -> tuple[int, list[tuple[int, int]]] | None:
+        """Try one chain: each helper party leaves table u for the table _party_destination
+        picks for it (none in avoid), then party p moves to u. Returns (what it adds to the
+        search cost, its moves [(party, table), ...]), or None if a move does not fit. Leaves
+        the state unchanged."""
+        cost = 0
+        moves: list[tuple[int, int]] = []
+        route: list[tuple[int, int]] = []
+        found: tuple[int, list[tuple[int, int]]] | None = None
+        for r in helpers:
+            v = self._party_destination(r, avoid)
+            if v < 0:
+                break
+            cost += self._move_cost(r, v)
+            moves.extend(self._move_party(r, v))
+            route.append((r, v))
+        else:
+            mem = self.members[p]
+            if self.load[u] + self.party_seats[p] <= self.cap[u] and not any(self._apart_clash(m, u) for m in mem):
+                found = (cost + self._move_cost(p, u), [*route, (p, u)])
+        self._undo(moves)
+        return found
+
+    def _move_cost(self, p: int, u: int) -> int:
+        """What moving party p (all at one table) whole to table u adds to the search cost: its
+        members' costs there (with the move costs) and the seat imbalance."""
+        w, T = self.weights, self.T
+        a, s = self.tab[self.members[p][0]], self.party_seats[p]
+        la, lu = self.load[a], self.load[u]
+        imbalance = (la - s) ** 2 + (lu + s) ** 2 - la * la - lu * lu
+        return self.party_cost[p * T + u] - self.party_cost[p * T + a] + w.seat_imbalance * imbalance
 
     def _party_destination(self, p: int, avoid: set[int]) -> int:
         """The legal table with room, not in avoid, where party p (all at one table) costs least

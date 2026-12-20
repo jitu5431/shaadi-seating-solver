@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from shaadi import local_runner, workflow
+from shaadi.config import KEEP_TOGETHER_MAX_MOVES
 from shaadi.dynamo_store import dynamo_store
 from shaadi.evaluate import verify_plan
 from shaadi.local_runner import LocalWorkflowRunner
@@ -350,7 +351,7 @@ def test_solve_then_rsvp_on_the_sample(sample_store):
     assert v2["version"] == 2 and v2["parentVersion"] == 1 and len(event.guests) == 405
     assert verify_plan(event, v2["assignments"]) == []
     assert v2["metrics"]["hard_violations"] == 0 and v2["metrics"]["guests_seated"] == 405
-    assert v2["diff"]["moved_count"] <= 3 and v2["metrics"]["protected_moved"] == 0
+    assert v2["diff"]["moved_count"] <= KEEP_TOGETHER_MAX_MOVES and v2["metrics"]["protected_moved"] == 0
     assert {a["guest"] for a in v2["diff"]["added"]} == {"G401", "G402", "G403", "G404", "G405"}
     print(f"sample rsvp: {v2['diff']['moved_count']} seated guests moved by {v2['stage']}, penalty {v2['score']}")
 

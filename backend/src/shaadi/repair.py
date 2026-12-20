@@ -20,10 +20,13 @@ The stages run in order, and the first that seats everyone gives the result:
 1. Keeping the party together. To make room, only whole parties with no elder and
    no wheelchair user that sit together at one table move, each whole to the free
    seats where it costs least: single adults and small parties first, since the
-   fewest guests are moved. So no existing family is split to make room. Every
-   table, and then every pair of close tables, is tried; the first of one table
-   or two tables that fits within 6 moves wins, then the fewest moved, then the
-   lowest penalty, then the nearest pair.
+   fewest guests are moved. When no table has free seats for such a party, it may
+   move along a chain: smaller such parties first leave a table for free seats
+   elsewhere (never at the late party's tables), then it takes their place. Every
+   guest in a chain counts as moved. So no existing family is split to make room.
+   Every table, and then every pair of close tables, is tried; the first of one
+   table or two tables that fits within 6 moves wins, then the fewest moved, then
+   the lowest penalty, then the nearest pair.
 2. Direct insertion. Nobody already seated moves. Each new guest (the most
    restricted first) takes the free seat where they cost least. Then simulated
    annealing, limited to the new guests, picks the lowest-cost free seats for them.
