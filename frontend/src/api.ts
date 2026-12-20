@@ -1,4 +1,4 @@
-import type { EventData, Execution, Plan, RsvpRequest, SeedResult, SolveRequest } from './types';
+import type { DiffResponse, EventData, Execution, Health, Plan, RsvpRequest, SeedResult, SolveRequest } from './types';
 
 /** An error answer from the API ({"error": {"code", "message"}}), or no answer at all (status 0). */
 export class ApiError extends Error {
@@ -15,12 +15,14 @@ export class ApiError extends Error {
 
 export interface Api {
   baseUrl: string;
+  health(): Promise<Health>;
   seed(eventId: string): Promise<SeedResult>;
   getEvent(eventId: string): Promise<EventData>;
   startSolve(eventId: string, body: SolveRequest): Promise<Execution>;
   startRsvp(eventId: string, body: RsvpRequest): Promise<Execution>;
   getExecution(executionId: string): Promise<Execution>;
   getLatestPlan(eventId: string): Promise<Plan>;
+  getDiff(eventId: string, from: number, to: number): Promise<DiffResponse>;
 }
 
 type ErrorBody = { error?: { code?: unknown; message?: unknown } } | null;
@@ -55,17 +57,24 @@ export function createApi(baseUrl: string, fetchFn: typeof fetch = (...args) => 
   const id = encodeURIComponent;
   return {
     baseUrl,
+    health: () => request('GET', '/health'),
     seed: (eventId) => request('POST', `/events/${id(eventId)}/seed`),
     getEvent: (eventId) => request('GET', `/events/${id(eventId)}`),
     startSolve: (eventId, body) => request('POST', `/events/${id(eventId)}/solve`, body),
     startRsvp: (eventId, body) => request('POST', `/events/${id(eventId)}/rsvp`, body),
     getExecution: (executionId) => request('GET', `/executions/${id(executionId)}`),
     getLatestPlan: (eventId) => request('GET', `/events/${id(eventId)}/plans/latest`),
+    getDiff: (eventId, from, to) => request('GET', `/events/${id(eventId)}/diff?from=${from}&to=${to}`),
   };
 }
 
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
+}
+
+/** No answer (status 0), or a server error: the request may or may not have taken effect. */
+export function outcomeUnknown(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
 }
 
 export function errorMessage(error: unknown): string {

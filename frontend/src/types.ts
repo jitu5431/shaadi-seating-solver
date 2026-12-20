@@ -104,6 +104,27 @@ export interface Diff {
   moved_count: number;
 }
 
+/** GET /events/{eventId}/diff: also lists the guests in "from" but not in "to". */
+export interface FullDiff extends Diff {
+  removed: { guest: string; table: string }[];
+}
+
+export interface DiffResponse {
+  eventId: string;
+  from: number;
+  to: number;
+  diff: FullDiff;
+}
+
+export interface Health {
+  status: string;
+  service: string;
+  store: string;
+  /** "local" (worker processes on the API's machine) or "aws" (Step Functions). */
+  workflow: string;
+  time: string;
+}
+
 export interface PlanMetrics {
   hard_violations: number;
   guests_seated: number;
@@ -158,4 +179,7 @@ export interface RsvpRequest {
   size: number;
   ages?: number[];
   wheelchair?: number;
+  attempts?: number;
+  seconds?: number;
+  seed?: number;
 }

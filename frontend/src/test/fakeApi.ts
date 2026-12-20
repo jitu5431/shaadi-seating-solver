@@ -39,6 +39,8 @@ export interface FakeServer {
   hold(key: string): () => void;
   /** Make the next calls to a route fail as if the network were down. */
   goOffline(key: string, times?: number): void;
+  /** Change a route's replies from now on. */
+  reply(key: string, replies: Reply | Reply[]): void;
 }
 
 /**
@@ -94,6 +96,9 @@ export function fakeServer(routes: Record<string, Reply | Reply[]>): FakeServer 
     },
     goOffline(key, times = 1) {
       offline.set(key, times);
+    },
+    reply(key, replies) {
+      queues.set(key, Array.isArray(replies) ? [...replies] : [replies]);
     },
   };
 }
