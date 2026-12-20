@@ -22,6 +22,10 @@ requires-python = ">=3.12"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The sample event, shipped inside the package for the seed-event Lambda function.
+shaadi = ["data/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # src/ holds the shaadi package; ../scripts holds the sample-event generator.
