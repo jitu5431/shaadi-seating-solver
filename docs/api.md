@@ -20,7 +20,7 @@ This is the contract the frontend follows. Every example below is a real request
 - **Seat-equivalents.** A wheelchair user takes 2 seat-equivalents at a table. Seat counts, loads and occupancy all count seat-equivalents.
 - **Plan versions** count 1, 2, 3, ... per event. A solve saves the next version, and a late RSVP saves the version after the plan it built on. Seeding an event again deletes its plans.
 - **Unknown fields are refused** with a 400, so a typo never passes silently.
-- **Bodies** may be at most 16 KB, and must be standard JSON: a field given twice, `NaN` or `Infinity` is refused with a 400.
+- **Bodies** may be at most 16 KB (128 KB for a venue or a guest list), and must be standard JSON: a field given twice, `NaN` or `Infinity` is refused with a 400.
 
 ### Long-running work: solve and RSVP
 
@@ -842,3 +842,375 @@ A 503 when DynamoDB or Step Functions is busy or unreachable carries a `Retry-Af
 }
 ```
 
+## The page's routes: venue, guests and seat requests
+
+Code: `backend/src/shaadi/desk_api.py`, with the group matching and priority in `desk.py`.
+
+### `POST /weddings`
+
+A new wedding from a drawn venue, kept for 7 days. A floor is 100 units wide and 60 deep; `x` and `y` are an item's centre. `type` is `table`, `food`, `stage`, `dance`, `entrance`, `stairs`, `washroom` or `area`; only a table has `seats`, `shape` (`round` or `long`) and `elders` (kept for guests of 70 or more). Wheelchair users are seated only on floors with `stepFree`. Every organiser route answers with this same board. `eventId` is the organiser's private link; share only `joinCode`.
+
+<!-- example: create-wedding request -->
+```http
+POST /weddings
+Content-Type: application/json
+
+{"name": "Asha and Ravi", "venue": {"floors": [{"name": "Ground floor", "stepFree": true, "items": [{"id": "T1", "type": "table", "x": 20, "y": 20, "w": 9, "h": 9, "label": "", "seats": 2, "shape": "round", "elders": false}]}]}}
+```
+
+<!-- example: create-wedding response 201 -->
+```json
+{
+  "eventId": "session-11b4a2fc428784d7729ae38c",
+  "name": "Asha and Ravi",
+  "joinCode": "5a02ad063e3e7653",
+  "endsAt": 1798353143,
+  "venue": {
+    "floors": [
+      {
+        "name": "Ground floor",
+        "stepFree": true,
+        "items": [
+          {
+            "id": "T1",
+            "type": "table",
+            "x": 20,
+            "y": 20,
+            "w": 9,
+            "h": 9,
+            "label": "",
+            "seats": 2,
+            "shape": "round",
+            "elders": false
+          }
+        ]
+      }
+    ]
+  },
+  "guests": [],
+  "assignments": null,
+  "seats": {
+    "total": 2,
+    "used": 0
+  },
+  "requests": [],
+  "filled": []
+}
+```
+
+### `POST /events/{eventId}/guests`
+
+Replaces the guest list. Keep each guest's `id`; leave it out for a new guest. The seating (`assignments`) stays while it still fits, and becomes `null` when it does not.
+
+<!-- example: save-guests request -->
+```http
+POST /events/session-11b4a2fc428784d7729ae38c/guests
+Content-Type: application/json
+
+{"guests": [{"name": "Anil Sharma", "age": 45, "group": "Sharma family", "wheelchair": false}, {"name": "Meena Sharma", "age": 41, "group": "Sharma family", "wheelchair": false}]}
+```
+
+<!-- example: save-guests response 200 -->
+```json
+{
+  "eventId": "session-11b4a2fc428784d7729ae38c",
+  "name": "Asha and Ravi",
+  "joinCode": "5a02ad063e3e7653",
+  "endsAt": 1798353143,
+  "venue": {
+    "floors": [
+      {
+        "name": "Ground floor",
+        "stepFree": true,
+        "items": [
+          {
+            "id": "T1",
+            "type": "table",
+            "x": 20,
+            "y": 20,
+            "w": 9,
+            "h": 9,
+            "label": "",
+            "seats": 2,
+            "shape": "round",
+            "elders": false
+          }
+        ]
+      }
+    ]
+  },
+  "guests": [
+    {
+      "id": "Gbe03d65d7a",
+      "name": "Anil Sharma",
+      "age": 45,
+      "group": "Sharma family",
+      "wheelchair": false
+    },
+    {
+      "id": "G7e8bf95924",
+      "name": "Meena Sharma",
+      "age": 41,
+      "group": "Sharma family",
+      "wheelchair": false
+    }
+  ],
+  "assignments": null,
+  "seats": {
+    "total": 2,
+    "used": 0
+  },
+  "requests": [],
+  "filled": []
+}
+```
+
+### `POST /events/{eventId}/venue`
+
+Replaces the venue, with the same rule for the seating. Then seat everyone with `POST /events/{eventId}/solve`, with `"keepGroups": true` so that a group is split only when no table can hold it.
+
+<!-- example: save-venue request -->
+```http
+POST /events/session-11b4a2fc428784d7729ae38c/venue
+Content-Type: application/json
+
+{"venue": {"floors": [{"name": "Ground floor", "stepFree": true, "items": [{"id": "T1", "type": "table", "x": 20, "y": 20, "w": 9, "h": 9, "label": "", "seats": 2, "shape": "round", "elders": false}]}]}}
+```
+
+<!-- example: save-venue response 200 -->
+```json
+{
+  "eventId": "session-11b4a2fc428784d7729ae38c",
+  "name": "Asha and Ravi",
+  "joinCode": "5a02ad063e3e7653",
+  "endsAt": 1798353143,
+  "venue": {
+    "floors": [
+      {
+        "name": "Ground floor",
+        "stepFree": true,
+        "items": [
+          {
+            "id": "T1",
+            "type": "table",
+            "x": 20,
+            "y": 20,
+            "w": 9,
+            "h": 9,
+            "label": "",
+            "seats": 2,
+            "shape": "round",
+            "elders": false
+          }
+        ]
+      }
+    ]
+  },
+  "guests": [
+    {
+      "id": "Gbe03d65d7a",
+      "name": "Anil Sharma",
+      "age": 45,
+      "group": "Sharma family",
+      "wheelchair": false
+    },
+    {
+      "id": "G7e8bf95924",
+      "name": "Meena Sharma",
+      "age": 41,
+      "group": "Sharma family",
+      "wheelchair": false
+    }
+  ],
+  "assignments": null,
+  "seats": {
+    "total": 2,
+    "used": 0
+  },
+  "requests": [],
+  "filled": []
+}
+```
+
+### `GET /join/{code}`
+
+The public page. An unknown or expired code gets a 404.
+
+<!-- example: join request -->
+```http
+GET /join/5a02ad063e3e7653
+```
+
+<!-- example: join response 200 -->
+```json
+{
+  "name": "Asha and Ravi"
+}
+```
+
+### `POST /join/{code}`
+
+Ask for a seat. `name`, `age` and an `email` or `phone` are required. `group` is whoever they came with, a group or a guest. At most 100 requests per wedding.
+
+<!-- example: request-seat request -->
+```http
+POST /join/5a02ad063e3e7653
+Content-Type: application/json
+
+{"name": "Kamla Sharma", "age": 74, "group": "Sharma", "wheelchair": false, "email": "kamla@example.com", "phone": "98765 43210"}
+```
+
+<!-- example: request-seat response 201 -->
+```json
+{
+  "requestId": "adc9dfd2466e4404",
+  "status": "waiting"
+}
+```
+
+### `GET /join/{code}/{requestId}`
+
+`status` is `waiting`, `seated` (then `table` and `floor` are set) or `confirmed` (on the guest list, while the hosts rearrange the seating).
+
+<!-- example: request-status request -->
+```http
+GET /join/5a02ad063e3e7653/adc9dfd2466e4404
+```
+
+<!-- example: request-status response 200 -->
+```json
+{
+  "name": "Kamla Sharma",
+  "status": "waiting",
+  "table": null,
+  "floor": null
+}
+```
+
+### `GET /events/{eventId}/board`
+
+Everything the organiser's page shows. `requests` lists the people waiting, first in line first: points are the age, +30 for a wheelchair user, +25 when someone from their group is seated; ties go to whoever asked first. `groupFound` says whether the group they typed was recognised.
+
+<!-- example: board request -->
+```http
+GET /events/session-11b4a2fc428784d7729ae38c/board
+```
+
+<!-- example: board response 200 -->
+```json
+{
+  "eventId": "session-11b4a2fc428784d7729ae38c",
+  "name": "Asha and Ravi",
+  "joinCode": "5a02ad063e3e7653",
+  "endsAt": 1798353143,
+  "venue": {
+    "floors": [
+      {
+        "name": "Ground floor",
+        "stepFree": true,
+        "items": [
+          {
+            "id": "T1",
+            "type": "table",
+            "x": 20,
+            "y": 20,
+            "w": 9,
+            "h": 9,
+            "label": "",
+            "seats": 2,
+            "shape": "round",
+            "elders": false
+          }
+        ]
+      }
+    ]
+  },
+  "guests": [
+    {
+      "id": "Gbe03d65d7a",
+      "name": "Anil Sharma",
+      "age": 45,
+      "group": "Sharma family",
+      "wheelchair": false
+    },
+    {
+      "id": "G7e8bf95924",
+      "name": "Meena Sharma",
+      "age": 41,
+      "group": "Sharma family",
+      "wheelchair": false
+    }
+  ],
+  "assignments": null,
+  "seats": {
+    "total": 2,
+    "used": 0
+  },
+  "requests": [
+    {
+      "id": "adc9dfd2466e4404",
+      "name": "Kamla Sharma",
+      "age": 74,
+      "wheelchair": false,
+      "group": "Sharma",
+      "groupFound": true,
+      "email": "kamla@example.com",
+      "phone": "919876543210",
+      "createdAt": "2026-12-20T06:32:23Z",
+      "status": "waiting",
+      "tableId": null,
+      "points": 74,
+      "why": [
+        "Age 74"
+      ],
+      "notice": null,
+      "message": null
+    }
+  ],
+  "filled": []
+}
+```
+
+### `POST /events/{eventId}/requests/{requestId}`
+
+`seat` gives the person the best free seat (beside their group if possible) and tells them; `notify` tells them again (3 emails at most); `remove` takes them off the list. `notice.status` is `sent`, `failed`, `no_email` (they gave only a phone number) or `off` (no `MAIL_FROM`). A seat stays given even if the email fails. Before the seating is arranged, or with no seat that fits:
+
+<!-- example: seat-too-early request -->
+```http
+POST /events/session-11b4a2fc428784d7729ae38c/requests/adc9dfd2466e4404
+Content-Type: application/json
+
+{"action": "seat"}
+```
+
+<!-- example: seat-too-early response 409 -->
+```json
+{
+  "error": {
+    "code": "conflict",
+    "message": "Arrange the seating first. Then free seats can be given out."
+  }
+}
+```
+
+### `POST /events/{eventId}/seats/free`
+
+The guest is not coming: they leave the list, and their seat goes to the first person in line who fits it, who is told. For that one seat, the group points count only for a group sitting at that table. `filled` in the answer lists who got it (`name`, `tableId`, `why`, `notice`). A guest without a seat gets a 404:
+
+<!-- example: free-seat-missing request -->
+```http
+POST /events/session-11b4a2fc428784d7729ae38c/seats/free
+Content-Type: application/json
+
+{"guestId": "G0"}
+```
+
+<!-- example: free-seat-missing response 404 -->
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "That guest has no seat."
+  }
+}
+```

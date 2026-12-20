@@ -9,6 +9,10 @@ Items (the keys are defined in backend/template.yaml; TABLES below matches it):
     shaadi-attempts  executionId, attemptId + expiresAt (TTL, 7 days):
                        attemptId "attempt-000", "attempt-001", ...: one solver attempt
                        attemptId "execution": the execution record
+    shaadi-desk      eventId, itemId (desk_api.py):
+                       itemId "wedding": the wedding's name, join code and venue
+                       itemId "request#...": one seat request
+                       eventId "join-...", itemId "link": the event a join code opens
 
 Every table has TTL on ``expiresAt``. A demo session's items (event ids session-...,
 POST /sessions) carry it, so a visitor's copy of the sample disappears after
@@ -40,6 +44,7 @@ import hashlib
 import math
 import os
 import time
+import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -54,6 +59,7 @@ TABLES: dict[str, tuple[str, str, str, str]] = {
     "RULES_TABLE": ("shaadi-rules", "eventId", "ruleId", "S"),
     "PLANS_TABLE": ("shaadi-plans", "eventId", "version", "N"),
     "ATTEMPTS_TABLE": ("shaadi-attempts", "executionId", "attemptId", "S"),
+    "DESK_TABLE": ("shaadi-desk", "eventId", "itemId", "S"),
 }
 TTL_ATTRIBUTE = "expiresAt"
 TTL_DAYS = 7
@@ -192,6 +198,7 @@ class DynamoStore:
         rules: Any,
         plans: Any,
         attempts: Any = None,
+        desk: Any = None,
         *,
         page_size: int | None = None,
     ) -> None:
@@ -200,6 +207,7 @@ class DynamoStore:
         self.rules = rules
         self.plans = plans
         self.attempts = attempts
+        self.desk = desk
         self.page_size = page_size
 
     # ---- events ----
@@ -250,16 +258,17 @@ class DynamoStore:
         version: int | None = None,
         new_guests: Sequence[Guest] = (),
         first_position: int = 0,
+        removed_guests: Sequence[str] = (),
     ) -> int:
         """Save a new plan version (see ports.Store.save_plan) and return its number."""
         if version is not None:
-            self._write_plan(event_id, record, version, new_guests, first_position)
+            self._write_plan(event_id, record, version, new_guests, first_position, removed_guests)
             return version
         for attempt in range(SAVE_TRIES):
             latest = self.latest_plan(event_id)
             version = (int(latest["version"]) if latest else 0) + 1
             try:
-                self._write_plan(event_id, record, version, new_guests, first_position)
+                self._write_plan(event_id, record, version, new_guests, first_position, removed_guests)
                 return version
             except ConflictError:
                 if attempt == SAVE_TRIES - 1:
@@ -267,12 +276,18 @@ class DynamoStore:
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _write_plan(
-        self, event_id: str, record: Item, version: int, new_guests: Sequence[Guest], first_position: int
+        self,
+        event_id: str,
+        record: Item,
+        version: int,
+        new_guests: Sequence[Guest],
+        first_position: int,
+        removed_guests: Sequence[str],
     ) -> None:
         expires_at = session_expiry(event_id)
         item = to_dynamo(_with_expiry({**record, "eventId": event_id, "version": version}, expires_at))
         parent = record.get("parentVersion")
-        if parent is None and not new_guests:
+        if parent is None and not new_guests and not removed_guests:
             try:
                 self.plans.put_item(
                     Item=item,
@@ -319,7 +334,21 @@ class DynamoStore:
                     }
                 }
             )
-        token = hashlib.sha256(f"{event_id}\n{version}\n{record.get('executionId')}".encode()).hexdigest()[:36]
+        for guest_id in removed_guests:
+            actions.append(
+                {
+                    "Delete": {
+                        "TableName": self.guests.name,
+                        "Key": {"eventId": event_id, "guestId": guest_id},
+                        "ConditionExpression": "attribute_exists(#g)",
+                        "ExpressionAttributeNames": {"#g": "guestId"},
+                    }
+                }
+            )
+        # A desk change has no execution id. Its token must still be its own: two different
+        # changes racing for one version have to conflict, not look like a repeat.
+        owner = record.get("executionId") or uuid.uuid4().hex
+        token = hashlib.sha256(f"{event_id}\n{version}\n{owner}".encode()).hexdigest()[:36]
         try:
             # The client of a boto3 resource converts plain Python values, as the Table methods do.
             self.plans.meta.client.transact_write_items(TransactItems=actions, ClientRequestToken=token)
@@ -341,6 +370,7 @@ class DynamoStore:
             ExpressionAttributeValues={":e": event_id},
             ScanIndexForward=False,
             Limit=1,
+            ConsistentRead=True,
         )
         items = response.get("Items", [])
         return _plan_record(items[0]) if items else None
@@ -405,6 +435,29 @@ class DynamoStore:
         record.pop(TTL_ATTRIBUTE, None)
         return record
 
+    # ---- the seating desk ----
+
+    def put_desk(self, key: str, item_id: str, record: Item, expires_at: int | None = None) -> None:
+        item = _with_expiry({**record, "eventId": key, "itemId": item_id}, expires_at)
+        self.desk.put_item(Item=to_dynamo(item))
+
+    def get_desk(self, key: str, item_id: str) -> Item | None:
+        item = self.desk.get_item(Key={"eventId": key, "itemId": item_id}, ConsistentRead=True).get("Item")
+        return _desk_record(item) if item else None
+
+    def list_desk(self, key: str, prefix: str) -> list[Item]:
+        items = self._query(
+            self.desk,
+            "#e = :e AND begins_with(#i, :p)",
+            {":e": key, ":p": prefix},
+            {"#e": "eventId", "#i": "itemId"},
+            ConsistentRead=True,
+        )
+        return [_desk_record(item) for item in items]
+
+    def delete_desk(self, key: str, item_id: str) -> None:
+        self.desk.delete_item(Key={"eventId": key, "itemId": item_id})
+
     # ---- queries ----
 
     def _attempts_table(self) -> Any:
@@ -434,7 +487,7 @@ class DynamoStore:
             kwargs["ExclusiveStartKey"] = last
 
     def _event_items(self, table: Any, event_id: str) -> list[Item]:
-        return self._query(table, "#e = :e", {":e": event_id}, {"#e": "eventId"})
+        return self._query(table, "#e = :e", {":e": event_id}, {"#e": "eventId"}, ConsistentRead=True)
 
     def _sort_keys(self, table: Any, event_id: str, sort_key: str) -> list[Any]:
         items = self._query(
@@ -445,6 +498,10 @@ class DynamoStore:
 
 def _expiry() -> int:
     return int(time.time()) + TTL_DAYS * 24 * 3600
+
+
+def _desk_record(item: Item) -> Item:
+    return {k: plain(v) for k, v in item.items() if k not in ("eventId", "itemId", TTL_ATTRIBUTE)}
 
 
 def _plan_record(item: Item) -> Item:
@@ -479,11 +536,12 @@ def dynamo_store(db: Any = None) -> DynamoStore:
         db.Table(names["RULES_TABLE"]),
         db.Table(names["PLANS_TABLE"]),
         db.Table(names["ATTEMPTS_TABLE"]),
+        db.Table(names["DESK_TABLE"]),
     )
 
 
 def create_tables(db: Any = None) -> list[str]:
-    """Create the five tables as template.yaml defines them, for moto and DynamoDB Local.
+    """Create the tables as template.yaml defines them, for moto and DynamoDB Local.
     Never used against AWS itself: there, the SAM stack owns the tables."""
     db = db if db is not None else dynamodb_resource()
     created = []

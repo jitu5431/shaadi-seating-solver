@@ -59,7 +59,7 @@ def main() -> None:
                 extra = f"score {plain(item.get('score'))}" if item["attemptId"] != "execution" else f"kind {item['kind']}"
                 print(f"  {item['executionId']} {item['attemptId']}: {what}, {extra}")
         else:
-            key = {"guests": "guestId", "tables": "tableId", "rules": "ruleId"}[name.rsplit("-", 1)[1]]
+            key = {"guests": "guestId", "tables": "tableId", "rules": "ruleId", "desk": "itemId"}[name.rsplit("-", 1)[1]]
             items = table.scan(Limit=3)["Items"]
             for item in items:
                 shown = {k: plain(item[k]) for k in ("eventId", key, "name", "age", "zone", "capacity", "type") if k in item}

@@ -145,7 +145,7 @@ def test_an_oversized_base64_body_is_refused_before_it_is_decoded(svc, monkeypat
         raise AssertionError("decoded a body that was already too large")
 
     monkeypatch.setattr(api.base64, "b64decode", never)
-    encoded = "A" * (api.MAX_BASE64_CHARS + 4)
+    encoded = "A" * (4 * api.MAX_BODY_BYTES + 4)
     status, body, _ = answer(event_for("start_solve", encoded_body=encoded))
     assert (status, body["error"]["code"]) == (413, "payload_too_large")
 

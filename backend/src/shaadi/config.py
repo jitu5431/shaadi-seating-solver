@@ -71,6 +71,10 @@ class Weights:
 
 DEFAULT_WEIGHTS = Weights()
 
+# Solves with keepGroups: a group is split only when no table can hold it. With the default
+# weights an elder of 75 leaves their family for a warm table (2 x 40 against a split's 60).
+KEEP_GROUPS_WEIGHTS = Weights(party_split=1_000)
+
 
 # Late RSVP repair (see repair.py). The late party is kept at one table, or else at
 # two close tables, when that moves at most this many already-seated guests.

@@ -42,6 +42,8 @@ MARKER = re.compile(
 )
 # Maps whose keys depend on the data: guest ids, table loads.
 DYNAMIC_KEYS = {"assignments", "occupancy"}
+# Fields that are null until something happens, whatever the docs' first entry shows.
+NULLABLE = {"tableId", "notice", "message"}
 # Values that must be the same as documented, not only the same type.
 EXACT = {"status", "kind", "code", "eventId", "version", "parentVersion", "from", "to", "seeded", "store", "workflow"}
 
@@ -103,6 +105,8 @@ def assert_same_shape(doc: Any, actual: Any, path: str = "$") -> None:
             f"only in the response: {sorted(set(actual) - set(doc))}"
         )
         for key, value in doc.items():
+            if key in NULLABLE and (value is None or actual[key] is None):
+                continue
             assert_same_shape(value, actual[key], f"{path}.{key}")
             if key in EXACT and not isinstance(value, (dict, list)):
                 assert actual[key] == value, f"{path}.{key}: the docs show {value!r}, the response has {actual[key]!r}"
@@ -176,9 +180,10 @@ def test_every_example_matches_the_handlers(session):
             assert_same_shape(documented_response, actual)
         except AssertionError as exc:
             raise AssertionError(f"example {example['name']!r}: {exc}") from None
-        documented_id = example["response"].get("executionId")
-        if documented_id:
-            ids[documented_id] = actual["executionId"]
+        for key in ("executionId", "joinCode", "requestId"):
+            documented_id = example["response"].get(key)
+            if documented_id:
+                ids[documented_id] = actual[key]
 
 
 def test_the_shape_check_catches_differences():

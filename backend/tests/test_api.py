@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from shaadi import api, services
+from shaadi import api, desk_api, services
 from shaadi.local_runner import LocalWorkflowRunner
 from shaadi.memory_store import InMemoryStore
 from shaadi.models import Event, load_event
@@ -128,7 +128,9 @@ def test_the_packaged_sample_is_the_repo_sample():
 
 def test_every_fixture_has_a_route():
     keys = {json.loads(f.read_text())["routeKey"] for f in FIXTURES.glob("*.json")}
-    assert keys == set(api.ROUTES)
+    # The seating desk's routes are tested in test_desk.py, without fixtures.
+    desk_routes = {key for key, handler in api.ROUTES.items() if handler.__name__ in vars(desk_api)}
+    assert keys == set(api.ROUTES) - desk_routes
 
 
 def test_health_names_the_adapters_and_reads_nothing(svc):
@@ -220,8 +222,8 @@ def test_solve_defaults(svc, stub):
         ({"seconds": 61}, "seconds must be a number from 0 to 60."),
         ({"seconds": "5"}, "seconds must be a number from 0 to 60."),
         ({"seed": -1}, "seed must be a whole number from 0 to 2147483647."),
-        ({"attempt": 2}, "Unknown field: attempt. Allowed: attempts, seconds, seed."),
-        ({"x": 1, "y": 2}, "Unknown fields: x, y. Allowed: attempts, seconds, seed."),
+        ({"attempt": 2}, "Unknown field: attempt. Allowed: attempts, seconds, seed, keepGroups."),
+        ({"x": 1, "y": 2}, "Unknown fields: x, y. Allowed: attempts, seconds, seed, keepGroups."),
         ([1, 2], "The request body must be a JSON object."),
     ],
 )

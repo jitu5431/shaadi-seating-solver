@@ -15,6 +15,8 @@ against them. Each route has its own handler, for one Lambda function per route;
 ``route`` dispatches on the route key, for one function behind every route and for
 the local dev server (scripts/dev_server.py).
 
+The page's own routes (venue, guests, seat requests) are in desk_api.py.
+
 The handlers are thin: they check the input, then call the Store and WorkflowRunner
 ports (services.py picks the adapters). Every response is JSON with CORS headers.
 Errors look like {"error": {"code": "not_found", "message": "..."}}, with the codes
@@ -23,7 +25,7 @@ Errors look like {"error": {"code": "not_found", "message": "..."}}, with the co
     forbidden            403  not allowed on the public demo (DEMO_ACCESS=sessions)
     not_found            404
     conflict             409  e.g. an RSVP before the event has a plan
-    payload_too_large    413  a body over 16 KB
+    payload_too_large    413  a body over 16 KB (128 KB for a venue or a guest list)
     internal_error       500  a bug, or a database or workflow error that a retry will not fix
     service_unavailable  503  DynamoDB or Step Functions busy or unreachable: retry after Retry-After seconds
 
@@ -74,8 +76,6 @@ SAMPLE_EVENT = ("data", "sample_event.json")
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 VERSION = re.compile(r"[0-9]{1,9}")
 MAX_BODY_BYTES = 16 * 1024
-# The longest base64 text a body of MAX_BODY_BYTES needs: anything longer is refused before decoding.
-MAX_BASE64_CHARS = 4 * math.ceil(MAX_BODY_BYTES / 3)
 MAX_ATTEMPTS = 8
 MAX_SECONDS = 60
 MAX_SEED = 2**31 - 1
@@ -106,6 +106,10 @@ UNAVAILABLE = {
         "whether the RSVP started. Check the latest plan in a moment before you try again."
     ),
 }
+UNAVAILABLE_WRITE = (
+    "The database is busy or could not be reached, so it is not known whether this was saved. "
+    "Reload the page to check before you try again."
+)
 UNAVAILABLE_READ = "The database or the workflow service is busy or could not be reached. Try again in a moment."
 
 Response = dict[str, Any]
@@ -135,8 +139,8 @@ def _not_found(message: str) -> ApiError:
     return ApiError(404, "not_found", message)
 
 
-def _too_large() -> ApiError:
-    return ApiError(413, "payload_too_large", f"The request body is larger than {MAX_BODY_BYTES // 1024} KB.")
+def _too_large(limit: int) -> ApiError:
+    return ApiError(413, "payload_too_large", f"The request body is larger than {limit // 1024} KB.")
 
 
 @dataclass
@@ -206,22 +210,22 @@ def header(event: LambdaEvent, name: str) -> str | None:
     return None
 
 
-def _request(event: LambdaEvent) -> Request:
+def _request(event: LambdaEvent, limit: int = MAX_BODY_BYTES) -> Request:
     body = event.get("body")
     if body is not None and not isinstance(body, str):
         raise _invalid("The request body must be text.")
     if body is not None and event.get("isBase64Encoded"):
-        if len(body) > MAX_BASE64_CHARS:  # refused before decoding anything
-            raise _too_large()
+        if len(body) > 4 * math.ceil(limit / 3):  # refused before decoding anything
+            raise _too_large(limit)
         try:
             body = base64.b64decode(body, validate=True).decode("utf-8")
         except ValueError:  # bad base64 (binascii.Error), non-ASCII text, or not UTF-8 inside
             raise _invalid("The request body is not valid base64-encoded UTF-8 text.") from None
     # Every character takes at least one byte, so the cheap check goes first.
     if body is not None and (
-        len(body) > MAX_BODY_BYTES or len(body.encode("utf-8", "surrogatepass")) > MAX_BODY_BYTES
+        len(body) > limit or len(body.encode("utf-8", "surrogatepass")) > limit
     ):
-        raise _too_large()
+        raise _too_large(limit)
     context = event.get("requestContext")
     return Request(
         path=event.get("pathParameters") or {},
@@ -249,7 +253,9 @@ def _log_ids(event: LambdaEvent, body: Any) -> dict[str, Any]:
     return ids
 
 
-def endpoint(route_key: str) -> Callable[[Callable[[Request, Services], tuple[int, Any]]], Handler]:
+def endpoint(
+    route_key: str, *, max_body: int = MAX_BODY_BYTES
+) -> Callable[[Callable[[Request, Services], tuple[int, Any]]], Handler]:
     """Make a Lambda handler for a route: parse the request, call the route's function,
     and answer errors in the common format. Unexpected errors become a 500, or a 503 when
     DynamoDB or Step Functions was busy or unreachable; their details stay in the logs.
@@ -265,7 +271,7 @@ def endpoint(route_key: str) -> Callable[[Callable[[Request, Services], tuple[in
             try:
                 svc = services.get()
                 origin = allowed_origin(svc.cors_origin, header(event, "origin"))
-                status, body = fn(_request(event), svc)
+                status, body = fn(_request(event, max_body), svc)
                 response = respond(status, body, origin)
             except ApiError as exc:
                 error_code = exc.code
@@ -274,7 +280,9 @@ def endpoint(route_key: str) -> Callable[[Callable[[Request, Services], tuple[in
                 category = "storage" if is_aws_error(exc) else "internal"
                 if is_transient(exc):
                     error_code, category = "service_unavailable", "unavailable"
-                    message = UNAVAILABLE.get(route_key, UNAVAILABLE_READ)
+                    message = UNAVAILABLE.get(
+                        route_key, UNAVAILABLE_WRITE if route_key.startswith("POST ") else UNAVAILABLE_READ
+                    )
                     response = error(503, error_code, message, origin, {"retry-after": str(RETRY_AFTER_S)})
                 else:
                     error_code = "internal_error"
@@ -539,12 +547,16 @@ def start_solve(req: Request, svc: Services) -> tuple[int, Any]:
     """POST /events/{eventId}/solve: start seating the event. Answers 202 with the execution to poll."""
     event_id = _event_id(req)
     _writable(svc, event_id)
-    body = _body(req, ("attempts", "seconds", "seed"))
+    body = _body(req, ("attempts", "seconds", "seed", "keepGroups"))
     options = {
         "attempts": _int(body, "attempts", 4, 1, MAX_ATTEMPTS),
         "seconds": _number(body, "seconds", 5, 0, MAX_SECONDS),
         "seed": _int(body, "seed", 1, 0, MAX_SEED),
     }
+    if not isinstance(body.get("keepGroups", False), bool):
+        raise _invalid("keepGroups must be true or false.")
+    if body.get("keepGroups"):
+        options["keepGroups"] = True
     _require_event(svc, event_id)
     return 202, svc.runner.start_solve(event_id, options)
 
@@ -623,3 +635,6 @@ def get_diff(req: Request, svc: Services) -> tuple[int, Any]:
         raise _not_found(f"Event {event_id!r} has no plan version {from_version}.")
     diff = compare_plans(from_plan["assignments"], to_plan["assignments"])
     return 200, {"eventId": event_id, "from": from_version, "to": to_version, "diff": diff}
+
+
+from . import desk_api  # noqa: E402, F401  # adds its routes to ROUTES; it imports this module

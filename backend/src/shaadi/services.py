@@ -5,6 +5,7 @@
     DEMO_ACCESS       open | sessions      default: open (see api.py). The template sets sessions.
     CORS_ALLOW_ORIGIN                      default: *. Or a comma-separated list of exact origins,
                                            e.g. https://main.d1234.amplifyapp.com
+    MAIL_FROM                              default: no email. An address verified in Amazon SES
 
 DynamoDB settings (table names, AWS_ENDPOINT_URL) are in dynamo_store.py, and the
 Step Functions settings (state machine ARNs) in sfn_runner.py.
@@ -14,8 +15,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from . import notify
 from .ports import Store, WorkflowRunner
 
 
@@ -26,6 +28,7 @@ class Services:
     store_backend: str = "memory"
     cors_origin: str = "*"
     access: str = "open"
+    notifier: notify.Notifier = field(default_factory=notify.NoNotifier)
 
 
 ACCESS_MODES = ("open", "sessions")
@@ -72,7 +75,12 @@ def from_env(env: Mapping[str, str] | None = None) -> Services:
         raise ValueError(f"DEMO_ACCESS must be open or sessions, not {access!r}.")
 
     return Services(
-        store, runner, store_backend=store_backend, cors_origin=env.get("CORS_ALLOW_ORIGIN") or "*", access=access
+        store,
+        runner,
+        store_backend=store_backend,
+        cors_origin=env.get("CORS_ALLOW_ORIGIN") or "*",
+        access=access,
+        notifier=notify.from_env(env),
     )
 
 

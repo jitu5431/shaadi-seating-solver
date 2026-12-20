@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  Shaadi Seating Solver: five DynamoDB tables, one HTTP API, Python 3.12 Lambda
+  Shaadi Seating Solver: six DynamoDB tables, one HTTP API, Python 3.12 Lambda
   functions and two Step Functions state machines (solve and late-RSVP repair).
   Deployed as the stack shaadi-seating-solver in ap-south-1 (Mumbai).
 
@@ -14,6 +14,12 @@ Parameters:
     Description: >-
       The web app's origin: the only one CORS lets call the API from a browser. Deploy with
       the Amplify app's URL (docs/AWS_HANDOFF.md); the default only suits a local frontend.
+  MailFrom:
+    Type: String
+    Default: ""
+    Description: >-
+      The address seat confirmations come from, verified in Amazon SES in this region.
+      Empty: no emails are sent. In the SES sandbox the recipients must be verified too.
 
 Globals:
   Function:
@@ -30,6 +36,7 @@ Globals:
         RULES_TABLE: !Ref RulesTable
         PLANS_TABLE: !Ref PlansTable
         ATTEMPTS_TABLE: !Ref AttemptsTable
+        DESK_TABLE: !Ref DeskTable
         # Empty on AWS, so boto3 uses DynamoDB itself. sam local points it at DynamoDB
         # Local (backend/env.local.json, used by scripts/sam_local_api.sh).
         AWS_ENDPOINT_URL_DYNAMODB: ""
@@ -159,6 +166,27 @@ Resources:
         AttributeName: expiresAt
         Enabled: true
 
+  DeskTable: # the drawn venue, join code and seat requests of each wedding
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      TableName: shaadi-desk
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: itemId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+        - AttributeName: itemId
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
   # ---- HTTP API (API Gateway v2) ----
 
   HttpApi:
@@ -198,6 +226,12 @@ Resources:
         "POST /events/{eventId}/rsvp":
           ThrottlingRateLimit: 1
           ThrottlingBurstLimit: 2
+        "POST /weddings":
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
+        "POST /join/{code}":
+          ThrottlingRateLimit: 2
+          ThrottlingBurstLimit: 5
 
   # ---- Lambda functions, each with only the DynamoDB access it needs ----
 
@@ -452,6 +486,93 @@ Resources:
             ApiId: !Ref HttpApi
             Method: GET
             Path: /events/{eventId}/diff
+
+  DeskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: shaadi-desk
+      Description: The page's own routes (shaadi/desk_api.py) for the venue, guests, freed seats and seat requests.
+      Handler: shaadi.api.route
+      MemorySize: 512
+      Environment:
+        Variables:
+          MAIL_FROM: !Ref MailFrom
+      Policies:
+        - Statement:
+            - Sid: ReadAndChangeWeddings
+              Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:DeleteItem
+                - dynamodb:BatchWriteItem
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt GuestsTable.Arn
+                - !GetAtt TablesTable.Arn
+                - !GetAtt RulesTable.Arn
+                - !GetAtt PlansTable.Arn
+                - !GetAtt DeskTable.Arn
+            - Sid: EmailPeopleTheirSeat
+              Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:*"
+      Events:
+        CreateWedding:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /weddings
+        GetBoard:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /events/{eventId}/board
+        SaveVenue:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/venue
+        SaveGuests:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/guests
+        FreeSeat:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/seats/free
+        ActOnRequest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /events/{eventId}/requests/{requestId}
+        GetJoin:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /join/{code}
+        RequestSeat:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /join/{code}
+        GetRequest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /join/{code}/{requestId}
 
   # ---- The state machines' steps (statemachines/*.asl.json), shared by both machines ----
 

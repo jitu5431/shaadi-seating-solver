@@ -29,6 +29,7 @@ class InMemoryStore:
         self._plans: dict[str, dict[int, Item]] = {}
         self._attempts: dict[str, dict[int, Item]] = {}
         self._executions: dict[str, Item] = {}
+        self._desk: dict[str, dict[str, Item]] = {}
 
     def replace_event(self, event_id: str, event: Event, *, expires_at: int | None = None) -> int:
         # expires_at is ignored: everything here lasts only as long as the process.
@@ -63,6 +64,7 @@ class InMemoryStore:
         version: int | None = None,
         new_guests: Sequence[Guest] = (),
         first_position: int = 0,
+        removed_guests: Sequence[str] = (),
     ) -> int:
         stored = _json_copy(record)
         with self._lock:
@@ -77,13 +79,15 @@ class InMemoryStore:
             if parent is not None and parent not in plans:
                 raise ConflictError(f"Plan version {parent} of event {event_id!r}, which this plan builds on, is gone.")
             event = self._events.get(event_id)
-            if new_guests:
+            if new_guests or removed_guests:
                 if event is None:
                     raise ConflictError(f"There is no event {event_id!r} to add guests to.")
+                if not set(removed_guests) <= {g.id for g in event.guests}:
+                    raise ConflictError("A guest to remove is already gone.")
                 taken = {g.id for g in event.guests} & {g.id for g in new_guests}
                 if taken:
                     raise ConflictError(f"Guest ids already exist: {', '.join(sorted(taken))}.")
-                guests = list(event.guests)
+                guests = [g for g in event.guests if g.id not in removed_guests]
                 guests[first_position:first_position] = list(new_guests)
                 self._events[event_id] = Event(guests=guests, tables=list(event.tables), rules=list(event.rules))
             stored.pop("eventId", None)
@@ -100,6 +104,24 @@ class InMemoryStore:
         with self._lock:
             plan = self._plans.get(event_id, {}).get(version)
             return copy.deepcopy(plan) if plan is not None else None
+
+    def put_desk(self, key: str, item_id: str, record: Item, expires_at: int | None = None) -> None:
+        stored = _json_copy(record)
+        with self._lock:
+            self._desk.setdefault(key, {})[item_id] = stored
+
+    def get_desk(self, key: str, item_id: str) -> Item | None:
+        with self._lock:
+            return copy.deepcopy(self._desk.get(key, {}).get(item_id))
+
+    def list_desk(self, key: str, prefix: str) -> list[Item]:
+        with self._lock:
+            items = self._desk.get(key, {})
+            return [copy.deepcopy(items[i]) for i in sorted(items) if i.startswith(prefix)]
+
+    def delete_desk(self, key: str, item_id: str) -> None:
+        with self._lock:
+            self._desk.get(key, {}).pop(item_id, None)
 
     def put_attempt(self, execution_id: str, attempt: int, record: Item) -> None:
         stored = _json_copy(record)

@@ -128,7 +128,7 @@ def test_sam_local_gets_the_real_table_names():
     variables = template["Globals"]["Function"]["Environment"]["Variables"]
     local = json.loads((BACKEND / "env.local.json").read_text())["Parameters"]
     tables = {env: logical_id for env, logical_id in variables.items() if env.endswith("_TABLE")}
-    assert len(tables) == 5
+    assert len(tables) == 6
     for env, logical_id in tables.items():
         assert local[env] == template["Resources"][logical_id]["Properties"]["TableName"]
 

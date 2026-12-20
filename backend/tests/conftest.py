@@ -41,6 +41,8 @@ for _name in (
     "RULES_TABLE",
     "PLANS_TABLE",
     "ATTEMPTS_TABLE",
+    "DESK_TABLE",
+    "MAIL_FROM",
 ):
     os.environ.pop(_name, None)
 os.environ.update(
@@ -62,7 +64,7 @@ SAMPLE = ROOT / "data" / "sample_event.json"
 
 @pytest.fixture()
 def dynamodb(monkeypatch):
-    """The stack's five tables: in moto's mock, or in integration mode in DynamoDB Local,
+    """The stack's tables: in moto's mock, or in integration mode in DynamoDB Local,
     as fresh tables with names of their own that are deleted afterwards."""
     import boto3
 

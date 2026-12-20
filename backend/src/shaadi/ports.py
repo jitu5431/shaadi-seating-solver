@@ -80,6 +80,7 @@ class Store(Protocol):
         version: int | None = None,
         new_guests: Sequence[Guest] = (),
         first_position: int = 0,
+        removed_guests: Sequence[str] = (),
     ) -> int:
         """Save a new plan version, and return its number.
 
@@ -88,8 +89,8 @@ class Store(Protocol):
         this is a retry of a save that went through, and it returns that version without
         writing again. If ``record["parentVersion"]`` is set, that plan must still exist.
         ``new_guests`` (a late party) are added to the event in the same atomic write,
-        at positions from ``first_position``; their ids must be new. If any condition
-        fails, nothing is written and ConflictError is raised.
+        at positions from ``first_position``; their ids must be new. ``removed_guests`` (ids)
+        leave the event in that write too; they must still be in it. If any condition fails, nothing is written and ConflictError is raised.
         """
         ...
 
@@ -98,6 +99,19 @@ class Store(Protocol):
         ...
 
     def get_plan(self, event_id: str, version: int) -> Item | None: ...
+
+    def put_desk(self, key: str, item_id: str, record: Item, expires_at: int | None = None) -> None:
+        """Create or replace a seating desk record (desk_api.py): a wedding's name and venue,
+        a seat request, or a join code. ``key`` is the event id or the join code."""
+        ...
+
+    def get_desk(self, key: str, item_id: str) -> Item | None: ...
+
+    def list_desk(self, key: str, prefix: str) -> list[Item]:
+        """The key's records whose item id starts with ``prefix``, in item id order."""
+        ...
+
+    def delete_desk(self, key: str, item_id: str) -> None: ...
 
     def put_attempt(self, execution_id: str, attempt: int, record: Item) -> None: ...
 

@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .aws_errors import is_aws_error, is_transient
+from .config import DEFAULT_WEIGHTS, KEEP_GROUPS_WEIGHTS
 from .evaluate import verify_plan
 from .models import Event, Guest
 from .ports import ConflictError, Item, Store, attempt_id, attempt_number, now_iso
@@ -152,8 +153,9 @@ def attempt_specs(options: Mapping[str, Any], iterations_per_second: int | None 
     overrides the solver's planned iterations (for quick tests); None keeps them."""
     seconds = float(options["seconds"])
     iterations = None if iterations_per_second is None else int(seconds * iterations_per_second)
+    extra = {"keepGroups": True} if options.get("keepGroups") else {}
     return [
-        {"attempt": i, "seed": int(options["seed"]) + i, "seconds": seconds, "iterations": iterations}
+        {"attempt": i, "seed": int(options["seed"]) + i, "seconds": seconds, "iterations": iterations, **extra}
         for i in range(int(options["attempts"]))
     ]
 
@@ -240,7 +242,11 @@ def prepare_solve(
 def solve_attempt(event_data: Mapping[str, Any], spec: Mapping[str, Any]) -> Item:
     """One seeded solver run. Pure: the event comes in as Event.to_dict() data."""
     plan = solve(
-        Event.from_dict(event_data), seed=spec["seed"], time_budget_s=spec["seconds"], iterations=spec.get("iterations")
+        Event.from_dict(event_data),
+        seed=spec["seed"],
+        time_budget_s=spec["seconds"],
+        iterations=spec.get("iterations"),
+        weights=KEEP_GROUPS_WEIGHTS if spec.get("keepGroups") else DEFAULT_WEIGHTS,
     )
     return {
         "attempt": spec["attempt"],

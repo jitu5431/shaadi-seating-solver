@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
-from shaadi import api, services, workflow
+from shaadi import api, desk_api, services, workflow
 from shaadi.local_runner import LocalWorkflowRunner
 from shaadi.memory_store import InMemoryStore
 from shaadi.models import load_event
@@ -156,7 +156,11 @@ def test_every_api_route_has_its_own_function(template):
         for event in resource["Properties"].get("Events", {}).values():
             route_key = f"{event['Properties']['Method']} {event['Properties']['Path']}"
             wired[route_key] = resource["Properties"]["Handler"]
-    assert wired == {key: f"shaadi.api.{handler.__name__}" for key, handler in api.ROUTES.items()}
+    # One function serves all of the seating desk's routes.
+    assert wired == {
+        key: "shaadi.api.route" if handler.__name__ in vars(desk_api) else f"shaadi.api.{handler.__name__}"
+        for key, handler in api.ROUTES.items()
+    }
 
 
 def test_iam_statements_name_their_actions_and_resources(template):
