@@ -1,0 +1,13 @@
+# sam deploy settings for the stack (docs/AWS_HANDOFF.md, D3 and F3). No secrets here.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "shaadi-seating-solver"
+region = "ap-south-1"
+
+[default.deploy.parameters]
+resolve_s3 = true
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+disable_rollback = false
+parameter_overrides = "AllowedOrigin=\"https://main.dlbdqziec6e2c.amplifyapp.com\""
