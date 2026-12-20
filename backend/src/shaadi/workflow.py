@@ -15,8 +15,9 @@ gives the same plan for the same input. The best attempt wins:
 * solve: lowest total penalty, then the tie-breakers in CLAUDE.md: fewer split
   families, more wheelchair-using elders at warm tables, more elders at warm
   tables, a shorter split distance, and the attempt number last.
-* rsvp: fewest elders and wheelchair users moved, then fewest guests moved, then
-  the lowest total penalty, then the same tie-breakers.
+* rsvp: fewest elders and wheelchair users moved, then the late party kept at one
+  table, else at two close tables (within 6 moved guests; see repair.py), then
+  fewest guests moved, then the lowest total penalty, then the same tie-breakers.
 
 The save steps check the winning plan with the independent validator in
 evaluate.py before saving it. An invalid plan is never saved.
@@ -44,6 +45,8 @@ SUMMARY_METRICS = (
     "split_distance_m",
     "moved_count",
     "protected_moved",
+    "together_rank",
+    "new_party_tables",
     "iterations",
     "stopped_by",
     "solve_seconds",
@@ -109,7 +112,13 @@ def pick_best(kind: str, attempts: Sequence[Mapping[str, Any]]) -> Mapping[str, 
         ok = [a for a in attempts if a["status"] == "repaired"]
         ranked = sorted(
             ok,
-            key=lambda a: (a["metrics"]["protected_moved"], a["metrics"]["moved_count"], a["score"], *_tie_breakers(a)),
+            key=lambda a: (
+                a["metrics"]["protected_moved"],
+                a["metrics"].get("together_rank", 2),
+                a["metrics"]["moved_count"],
+                a["score"],
+                *_tie_breakers(a),
+            ),
         )
     if ranked:
         return ranked[0]

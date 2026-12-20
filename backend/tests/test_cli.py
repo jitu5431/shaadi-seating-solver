@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from shaadi.cli import main
@@ -47,8 +48,9 @@ def test_rsvp_seats_a_late_family_from_a_plan_file(tmp_path, capsys):
     assert main([*args, "--out", str(updated)]) == 0
     out = capsys.readouterr().out
     assert "Party:  Sharma family: 5 guests (G401-G405, party P111)" in out
-    assert "Seated by direct insertion: 0 already-seated guests moved." in out
-    assert "Sharma family #5" in out and "Moved: nobody" in out
+    seated_by = re.search(r"Seated by keeping the party together \((1 table|2 close tables)\): (\d+) already-seated", out)
+    assert seated_by and int(seated_by.group(2)) <= 6
+    assert "Sharma family #5" in out and "Moved:" in out
     assert "Before" in out and "After" in out and "405/405" in out
     event, plan = load_plan(updated)
     assert len(event.guests) == 405

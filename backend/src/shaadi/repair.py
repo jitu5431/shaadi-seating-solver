@@ -1,26 +1,40 @@
-"""Late RSVP repair: seat a new party in an existing plan, moving as few seated guests as possible.
+"""Late RSVP repair: seat a new party in an existing plan, keeping it together and moving few guests.
 
 Valid repaired plans are compared lexicographically by
 
-    (elders and wheelchair users moved, guests moved, total soft penalty)
+    (elders and wheelchair users moved,
+     late party's tables: one table, else two close tables, else more
+         (the first two only count when at most KEEP_TOGETHER_MAX_MOVES (6) guests move),
+     guests moved,
+     total soft penalty)
 
-"Moved" counts only previously seated guests whose table changes; the new guests
-never count. Elders and wheelchair users are moved only when there is no other way.
+So the hard rules always hold, elders and wheelchair users are never moved or made
+worse off unless there is no other way, the late party sits at one table if that
+moves at most 6 already-seated guests, else at two close tables (neighbours, see
+CLOSE_TABLES_FACTOR) within the same limit, and only then are the fewest guests
+moved, then the lowest total penalty found. "Moved" counts only previously seated
+guests whose table changes; the new guests never count.
 
 The stages run in order, and the first that seats everyone gives the result:
 
-1. Direct insertion. Nobody already seated moves. Each new guest (the most
-   restricted first) takes the free seat where they cost least, which keeps the
-   party together where a table has room. Then simulated annealing, limited to the
-   new guests, picks the lowest-cost free seats for them.
-2. Local repair. Only guests at a few tables may move: the tables that can most
+1. Keeping the party together. To make room, only whole parties with no elder and
+   no wheelchair user that sit together at one table move, each whole to the free
+   seats where it costs least: single adults and small parties first, since the
+   fewest guests are moved. So no existing family is split to make room. Every
+   table, and then every pair of close tables, is tried; the first of one table
+   or two tables that fits within 6 moves wins, then the fewest moved, then the
+   lowest penalty, then the nearest pair.
+2. Direct insertion. Nobody already seated moves. Each new guest (the most
+   restricted first) takes the free seat where they cost least. Then simulated
+   annealing, limited to the new guests, picks the lowest-cost free seats for them.
+3. Local repair. Only guests at a few tables may move: the tables that can most
    easily make room for the new guest who could not be seated directly, then their
    nearest neighbours; 3 tables, then 6, then 12. A displacement step frees the
    seats (each displaced guest goes to the free seat where they cost least, which
    may be anywhere in the hall). Then the solver's simulated annealing runs with a
-   move penalty of Weights.moved_guest (25) for each seated guest it moves, and
+   move penalty of Weights.moved_guest (8) for each seated guest it moves, and
    keeps the best plan by the order above.
-3. Wider re-optimisation: the same with every table.
+4. Wider re-optimisation: the same with every table.
 
 Elders and wheelchair users stay where they are in all of these. Only if none
 works do the local and wider stages run again with them allowed to move. If even
@@ -34,6 +48,7 @@ valid plan, the result says why and keeps the previous plan unchanged.
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import time
@@ -41,7 +56,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .config import DEFAULT_WEIGHTS, Weights
+from .config import CLOSE_TABLES_FACTOR, DEFAULT_WEIGHTS, KEEP_TOGETHER_MAX_MOVES, Weights
 from .evaluate import plan_metrics, verify_plan
 from .models import WHEELCHAIR_SEATS, Event, Guest
 from .solver import ITERATIONS_PER_SECOND, TIME_RESERVE_S, TIME_SAFETY, Plan, _Search
@@ -169,6 +184,14 @@ def repair(
     planned = max(0, iterations if iterations is not None else int(budget * ITERATIONS_PER_SECOND))
     rng = random.Random(seed)
 
+    close = close_distance(merged)
+    search.seat_previous()
+    together = search.seat_together(new, KEEP_TOGETHER_MAX_MOVES, close)
+    if together:
+        label = "keeping the party together (" + ("1 table)" if len(together) == 1 else "2 close tables)")
+        stats = {"iterations": 0, "accepted": 0, "stopped_by": "iterations"}
+        return _result(search, plan, event, merged, party, label, stats, 0, seed, time_budget_s, started)
+
     blocked = -1  # the first new guest that direct insertion could not seat
     ranked: list[int] = []
     for label, tables, keep_protected in _stages(search.T):
@@ -216,6 +239,27 @@ def _merged_event(plan: Plan, event: Event, party: list[Guest]) -> Event:
     return merged
 
 
+def close_distance(event: Event) -> float:
+    """Tables no farther apart than this are close: CLOSE_TABLES_FACTOR times the smallest
+    distance between two tables (0 if every table is at the same spot)."""
+    tables = event.tables
+    gaps = [math.hypot(a.x - b.x, a.y - b.y) for i, a in enumerate(tables) for b in tables[i + 1 :]]
+    positive = [d for d in gaps if d > 0]
+    return CLOSE_TABLES_FACTOR * min(positive) if positive else 0.0
+
+
+def together_rank(event: Event, tables: Sequence[str], moved: int) -> int:
+    """0 if the late party sits at one table, 1 if at two close tables, with at most
+    KEEP_TOGETHER_MAX_MOVES guests moved; otherwise 2. Lower is better."""
+    if moved > KEEP_TOGETHER_MAX_MOVES or len(tables) > 2:
+        return 2
+    if len(tables) == 1:
+        return 0
+    spot = {t.id: (t.x, t.y) for t in event.tables}
+    (ax, ay), (bx, by) = spot[tables[0]], spot[tables[1]]
+    return 1 if math.hypot(ax - bx, ay - by) <= close_distance(event) else 2
+
+
 def _stages(table_count: int) -> list[tuple[str, int, bool]]:
     """(label, tables whose guests may move (0: nobody), keep elders and wheelchair users in place)."""
     stages = [("direct insertion", 0, True)]
@@ -261,10 +305,13 @@ def _result(
     protected_moved = sum(
         1 for m in diff["moved"] if guests[m["guest"]].is_elder or guests[m["guest"]].uses_wheelchair
     )
+    new_tables = sorted({assignments[g.id] for g in party})
     metrics.update(
         previous_score=plan.score,
         moved_count=diff["moved_count"],
         protected_moved=protected_moved,
+        new_party_tables=new_tables,
+        together_rank=together_rank(merged, new_tables, diff["moved_count"]),
         repair_stage=stage,
         seed=seed,
         time_budget_s=time_budget_s,

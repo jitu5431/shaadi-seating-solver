@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from shaadi.config import DEFAULT_WEIGHTS, Weights
+from shaadi.config import CLOSE_TABLES_FACTOR, DEFAULT_WEIGHTS, KEEP_TOGETHER_MAX_MOVES, Weights
 
 
 def test_default_weights_match_the_agreed_values():
@@ -12,7 +12,12 @@ def test_default_weights_match_the_agreed_values():
     assert w.elder_not_warm == 40
     assert w.party_split == 60
     assert w.seat_imbalance == 2
-    assert w.moved_guest == 25
+    assert w.moved_guest == 8
+
+
+def test_late_rsvp_limits_are_in_config():
+    assert KEEP_TOGETHER_MAX_MOVES == 6
+    assert CLOSE_TABLES_FACTOR == 1.5
 
 
 @pytest.mark.parametrize(("age", "priority"), [(45, 0), (69, 0), (70, 1), (74, 1), (75, 2), (84, 3), (95, 6)])

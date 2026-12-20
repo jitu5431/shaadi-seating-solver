@@ -35,6 +35,7 @@ limited to a set of movable guests.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import random
@@ -979,6 +980,157 @@ class _Search:
             self._place(m, best_t)
         self._recount()
         return -1
+
+    def seat_together(self, new: Sequence[int], max_moved: int, close: float) -> list[int]:
+        """Seat the unseated guests in ``new`` (one late party) at one table, or else at two
+        tables no farther apart than ``close``, moving at most ``max_moved`` seated guests.
+
+        Only whole parties with no elder and no wheelchair user, sitting together at one table,
+        move to make room, each whole to the legal table with room where it costs least. So no
+        family is split and no elder or wheelchair user moves. Prefers one table, then two, then
+        the fewest guests moved, then the lowest cost, then the nearest tables. Returns the
+        tables used, with the costs recounted, or [] with nothing changed if no way fits."""
+        T = self.T
+        # New guests with the same seats, legal tables and apart partners are interchangeable.
+        kinds: dict[tuple[int, tuple[int, ...], tuple[int, ...]], list[int]] = {}
+        for m in sorted(new):
+            kinds.setdefault((self.seats[m], tuple(self.legal[m]), self.apart[m]), []).append(m)
+        groups = list(kinds.values())
+        allowed = [set(self.legal[grp[0]]) for grp in groups]
+        sizes = [self.seats[grp[0]] for grp in groups]
+        total = sum(self.seats[m] for m in new)
+
+        # Seated parties that may make room: no elder, no wheelchair user, all at one table,
+        # and some other table with room for the whole party.
+        movers: list[list[int]] = [[] for _ in range(T)]
+        for p, pc in enumerate(self.pseats):
+            mem = self.members[p]
+            if len(pc) == 1 and len(mem) <= max_moved and not any(self.protected[m] for m in mem):
+                if self._party_destination(p, set()) >= 0:
+                    movers[next(iter(pc))].append(p)
+        options: dict[int, list[tuple[int, int, tuple[int, ...]]]] = {}
+
+        def room(t: int, k: int) -> tuple[int, list[tuple[int, ...]]]:
+            """Fewest guests to move so k more seat-equivalents fit at t, and every way to do it."""
+            if t not in options:
+                found: list[tuple[int, int, tuple[int, ...]]] = []
+
+                def walk(i: int, moved: int, freed: int, chosen: tuple[int, ...]) -> None:
+                    if i == len(movers[t]):
+                        found.append((moved, freed, chosen))
+                        return
+                    walk(i + 1, moved, freed, chosen)
+                    q = movers[t][i]
+                    if moved + len(self.members[q]) <= max_moved:
+                        walk(i + 1, moved + len(self.members[q]), freed + self.party_seats[q], (*chosen, q))
+
+                walk(0, 0, 0, ())
+                options[t] = sorted(found)
+            need = self.load[t] + k - self.cap[t]
+            fits = [(moved, chosen) for moved, freed, chosen in options[t] if freed >= need]
+            if not fits:
+                return max_moved + 1, []
+            return fits[0][0], [chosen for moved, chosen in fits if moved == fits[0][0]]
+
+        Part = tuple[int, list[int], list[tuple[int, ...]]]
+        plans: list[tuple[int, int, list[Part]]] = []
+        for t in range(T):
+            if all(t in a for a in allowed):
+                moved, ways = room(t, total)
+                if ways:
+                    plans.append((1, moved, [(t, sorted(new), ways)]))
+        if T > 1:
+            splits = [
+                c
+                for c in itertools.product(*(range(len(grp) + 1) for grp in groups))
+                if any(c) and any(n < len(grp) for n, grp in zip(c, groups))
+            ]
+            for t1 in range(T):
+                for t2 in range(t1 + 1, T):
+                    if self.dist[t1][t2] > close:
+                        continue
+                    for c in splits:
+                        if any(n and t1 not in a for n, a in zip(c, allowed)):
+                            continue
+                        if any(n < len(grp) and t2 not in a for n, grp, a in zip(c, groups, allowed)):
+                            continue
+                        k1 = sum(n * size for n, size in zip(c, sizes))
+                        m1, w1 = room(t1, k1)
+                        m2, w2 = room(t2, total - k1)
+                        if w1 and w2 and m1 + m2 <= max_moved:
+                            first = [m for n, grp in zip(c, groups) for m in grp[:n]]
+                            second = [m for n, grp in zip(c, groups) for m in grp[n:]]
+                            plans.append((2, m1 + m2, [(t1, first, w1), (t2, second, w2)]))
+
+        for level in sorted({(n, moved) for n, moved, _ in plans}):
+            best: tuple[float, float] | None = None
+            choice: tuple[list[Part], tuple[tuple[int, ...], ...]] | None = None
+            for n, moved, parts in plans:
+                if (n, moved) != level:
+                    continue
+                for combo in itertools.product(*(ways for _, _, ways in parts)):
+                    done = self._seat_parts(parts, combo)
+                    if done is None:
+                        continue
+                    key = (self._repair_key()[2], self.dist[parts[0][0]][parts[-1][0]])
+                    self._unseat_parts(*done)
+                    if best is None or key < best:
+                        best, choice = key, (parts, combo)
+            if choice is not None:
+                self._seat_parts(*choice)
+                self._recount()
+                return [t for t, _, _ in choice[0]]
+        return []
+
+    def _seat_parts(
+        self, parts: Sequence[tuple[int, list[int], Any]], combo: Sequence[tuple[int, ...]]
+    ) -> tuple[list[tuple[int, int]], list[int]] | None:
+        """Move the parties in combo (one tuple per part) away from the part's table, then seat
+        each part's new guests at its table. Returns (moves, seated) to undo, or None with
+        nothing changed if a party has nowhere to go or a guest does not fit."""
+        targets = {t for t, _, _ in parts}
+        moves: list[tuple[int, int]] = []
+        for (t, _, _), chosen in zip(parts, combo):
+            for p in chosen:
+                u = self._party_destination(p, targets)
+                if u < 0:
+                    self._undo(moves)
+                    return None
+                for m in self.members[p]:
+                    self._unplace(m)
+                    self._place(m, u)
+                    moves.append((m, t))
+        seated: list[int] = []
+        for t, mem, _ in parts:
+            for m in mem:
+                if self.load[t] + self.seats[m] > self.cap[t] or self._apart_clash(m, t):
+                    self._unseat_parts(moves, seated)
+                    return None
+                self._place(m, t)
+                seated.append(m)
+        return moves, seated
+
+    def _unseat_parts(self, moves: list[tuple[int, int]], seated: list[int]) -> None:
+        for m in reversed(seated):
+            self._unplace(m)
+        self._undo(moves)
+
+    def _party_destination(self, p: int, avoid: set[int]) -> int:
+        """The legal table with room, not in avoid, where party p (all at one table) costs least
+        when moved whole; the nearest on ties. -1 if there is none."""
+        w, T = self.weights, self.T
+        mem = self.members[p]
+        s = self.party_seats[p]
+        a = self.tab[mem[0]]
+        best_u, best_key = -1, (math.inf, math.inf)
+        for u in self.party_legal[p]:
+            lu = self.load[u]
+            if u == a or u in avoid or lu + s > self.cap[u] or any(self._apart_clash(m, u) for m in mem):
+                continue
+            key = (self.party_cost[p * T + u] + w.seat_imbalance * (2 * lu * s + s * s), self.dist[a][u])
+            if key < best_key:
+                best_u, best_key = u, key
+        return best_u
 
     def _repair_key(self) -> tuple[int, int, int]:
         """(protected guests moved, guests moved, soft cost) over the guests seated so far.

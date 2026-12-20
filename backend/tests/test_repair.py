@@ -1,10 +1,12 @@
+import random
 from pathlib import Path
 
 import pytest
 
+from shaadi.config import KEEP_TOGETHER_MAX_MOVES
 from shaadi.evaluate import plan_metrics, verify_plan
 from shaadi.models import Event, Guest, Rule, Table, load_event
-from shaadi.repair import DEFAULT_AGE, make_diff, make_party, repair
+from shaadi.repair import DEFAULT_AGE, close_distance, make_diff, make_party, repair
 from shaadi.solver import Plan, load_plan, save_plan, solve
 
 SAMPLE = Path(__file__).resolve().parents[2] / "data" / "sample_event.json"
@@ -68,11 +70,25 @@ def test_a_family_of_four_moves_between_zero_and_a_few_seated_guests(seated):
     assert len(result.event.guests) == len(event.guests) + 4
 
 
-def test_direct_insertion_moves_nobody_when_free_seats_suffice(seated):
+def test_a_late_family_is_kept_at_one_table_by_moving_whole_small_parties(seated):
     event, plan = seated
     result = repair(plan, event, make_party(event, "Gupta family", 4), seed=1, iterations=ITERATIONS)
+    assert result.stage == "keeping the party together (1 table)"
+    assert len(result.plan.metrics["new_party_tables"]) == 1 and result.plan.metrics["together_rank"] == 0
+    assert 0 < result.diff["moved_count"] <= KEEP_TOGETHER_MAX_MOVES
+    _assert_nobody_worse_off(event, plan, result)
+
+
+def test_falls_back_to_direct_insertion_when_the_family_cannot_be_kept_together(seated):
+    # In this plan no table has 3 free seats, so no party of 3 or more can move whole, and the
+    # accessible tables and their neighbours cannot make room for the Sharma family at one or
+    # two close tables without moving elders or wheelchair users. Nobody moves instead.
+    event, plan = seated
+    family = make_party(event, "Sharma family", 5, ages=[72, 45, 43, 12, 9], wheelchair=1)
+    result = repair(plan, event, family, seed=1, iterations=ITERATIONS)
     assert result.stage == "direct insertion"
     assert result.diff["moved"] == [] and result.diff["moved_count"] == 0
+    assert result.plan.metrics["together_rank"] == 2
     for gid, table in plan.assignments.items():
         assert result.plan.assignments[gid] == table
 
@@ -222,3 +238,70 @@ def test_plan_files_round_trip(seated, tmp_path):
     with pytest.raises(ValueError, match="not a plan file"):
         (tmp_path / "event.json").write_text(SAMPLE.read_text())
         load_plan(tmp_path / "event.json")
+
+
+# ---- keeping a late family together (the 400-guest sample, solved as the API does by default) ----
+
+
+@pytest.fixture(scope="module")
+def sample_plan() -> tuple[Event, Plan]:
+    """The sample solved like the API default (seed 1, 5 s = 1,250,000 iterations), with the
+    iterations fixed so a slow machine gives the same plan."""
+    event = load_event(SAMPLE)
+    plan = solve(event, seed=1, time_budget_s=120, iterations=1_250_000)
+    assert plan.solved and plan.metrics["hard_violations"] == 0
+    return event, plan
+
+
+def _assert_nobody_worse_off(event: Event, plan: Plan, result) -> None:
+    """Hard rules hold, no elder or wheelchair user moved, and no seated party sits at more tables."""
+    assert result.repaired
+    after = result.plan.assignments
+    assert verify_plan(result.event, after) == []
+    assert result.plan.metrics["hard_violations"] == 0
+    assert result.plan.metrics["protected_moved"] == 0
+    tables_before: dict[str, set[str]] = {}
+    tables_after: dict[str, set[str]] = {}
+    for g in event.guests:
+        tables_before.setdefault(g.party_id, set()).add(plan.assignments[g.id])
+        tables_after.setdefault(g.party_id, set()).add(after[g.id])
+        if g.is_elder or g.uses_wheelchair:
+            assert after[g.id] == plan.assignments[g.id], f"{g.id} moved"
+    for party, tables in tables_before.items():
+        assert len(tables_after[party]) <= len(tables), f"party {party} was split by a move"
+
+
+def test_the_sharma_family_sits_at_one_table_or_two_close_tables(sample_plan):
+    event, plan = sample_plan
+    family = make_party(event, "Sharma family", 5, ages=[72, 45, 43, 12, 9], wheelchair=1)
+    result = repair(plan, event, family, seed=0, iterations=ITERATIONS)
+    _assert_nobody_worse_off(event, plan, result)
+    tables = result.plan.metrics["new_party_tables"]
+    assert tables == sorted({result.plan.assignments[g.id] for g in family})
+    assert len(tables) <= 2 and result.plan.metrics["together_rank"] <= 1
+    assert result.stage.startswith("keeping the party together")
+    assert result.diff["moved_count"] <= KEEP_TOGETHER_MAX_MOVES
+    if len(tables) == 2:
+        spot = {t.id: (t.x, t.y) for t in event.tables}
+        (ax, ay), (bx, by) = spot[tables[0]], spot[tables[1]]
+        assert ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5 <= close_distance(event)
+    # The wheelchair user (the elder) sits at an accessible table, away from the draught.
+    table = {t.id: t for t in event.tables}[result.plan.assignments[family[0].id]]
+    assert table.accessible and table.zone != "draughty"
+
+
+def test_random_late_parties_never_split_families_or_move_elders(sample_plan):
+    """A seeded stress test: 40 random late parties, each added to the sample plan."""
+    event, plan = sample_plan
+    rng = random.Random(2026)
+    kept_together = 0
+    for i in range(40):
+        size = rng.randint(1, 8)
+        ages = [rng.choice([rng.randint(70, 92), rng.randint(18, 69), rng.randint(1, 17)]) for _ in range(size)]
+        wheelchair = min(size, rng.choices([0, 1, 2], weights=[7, 2, 1])[0])
+        family = make_party(event, f"Late family {i}", size, ages=ages, wheelchair=wheelchair)
+        result = repair(plan, event, family, seed=i, iterations=ITERATIONS)
+        _assert_nobody_worse_off(event, plan, result)
+        assert result.diff["moved_count"] <= KEEP_TOGETHER_MAX_MOVES
+        kept_together += result.plan.metrics["together_rank"] <= 1
+    assert kept_together >= 30  # most late families end at one table or two close tables

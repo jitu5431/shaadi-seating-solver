@@ -57,9 +57,10 @@ class Weights:
     elder_priority_step_years: int = 5
 
     # Late RSVP repair only: per already-seated guest the annealing moves to another
-    # table. It steers the search towards few moves; the final choice still prefers
-    # fewer moved guests outright, then the lower total penalty (see repair.py).
-    moved_guest: int = 25
+    # table. It steers the search towards few moves; the final choice still follows
+    # the lexicographic order in repair.py (fewer moved guests outright, then the
+    # lower total penalty, once the late party's tables are settled).
+    moved_guest: int = 8
 
     def elder_priority(self, age: int) -> int:
         """0 below ELDER_AGE, otherwise 1 + (age - 70) // 5: 1 at 70-74, 2 at 75-79, 3 at 80-84."""
@@ -69,3 +70,13 @@ class Weights:
 
 
 DEFAULT_WEIGHTS = Weights()
+
+
+# Late RSVP repair (see repair.py). The late party is kept at one table, or else at
+# two close tables, when that moves at most this many already-seated guests.
+KEEP_TOGETHER_MAX_MOVES = 6
+
+# Two tables are close when they are no farther apart than this many times the
+# smallest distance between two tables in the hall: side by side or diagonal
+# neighbours on a grid.
+CLOSE_TABLES_FACTOR = 1.5
