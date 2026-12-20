@@ -1,6 +1,6 @@
 // What the views derive from an event and a plan: where everyone sits, table loads,
-// party colours, the hard-rule checks, the attempt statistics and a late RSVP's changes.
-import type { AttemptSummary, EventData, Guest, Move, Plan, Table } from './types';
+// party colours, the hard-rule checks, the attempt statistics and run timings.
+import type { AttemptSummary, EventData, Guest, Table } from './types';
 
 /** The backend's default: WHEELCHAIR_SEATS in backend/src/shaadi/models.py. */
 const DEFAULT_WHEELCHAIR_SEATS = 2;
@@ -22,6 +22,9 @@ export interface Hall {
   positioned: boolean;
   cols: number;
   rows: number;
+  /** The distinct x and y positions, in order: column i + 1 is xs[i], row j + 1 is ys[j]. */
+  xs: number[];
+  ys: number[];
   place: Map<string, { col: number; row: number }>;
   /** Tables from the front row to the back, left to right. */
   order: Table[];
@@ -35,19 +38,19 @@ export function hallLayout(tables: Table[]): Hall {
   const ys = [...new Set(tables.map((t) => t.y))].sort((a, b) => a - b);
   const place = new Map(tables.map((t) => [t.id, { col: xs.indexOf(t.x) + 1, row: ys.indexOf(t.y) + 1 }]));
   const order = [...tables].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
-  return { positioned: xs.length <= MAX_GRID && ys.length <= MAX_GRID, cols: xs.length, rows: ys.length, place, order };
+  return { positioned: xs.length <= MAX_GRID && ys.length <= MAX_GRID, cols: xs.length, rows: ys.length, xs, ys, place, order };
 }
 
 /** Table id -> the guests seated there, each party together, parties in the event's order. */
-export function seating(event: EventData, plan: Plan | null): Map<string, Guest[]> {
+export function seating(event: EventData, assignments: Record<string, string> | null): Map<string, Guest[]> {
   const byTable = new Map<string, Guest[]>(event.tables.map((t) => [t.id, []]));
-  if (!plan) return byTable;
+  if (!assignments) return byTable;
   const partyOrder = new Map<string, number>();
   for (const guest of event.guests) {
     if (!partyOrder.has(guest.party_id)) partyOrder.set(guest.party_id, partyOrder.size);
   }
   for (const guest of event.guests) {
-    byTable.get(plan.assignments[guest.id])?.push(guest);
+    if (Object.hasOwn(assignments, guest.id)) byTable.get(assignments[guest.id])?.push(guest);
   }
   for (const guests of byTable.values()) {
     guests.sort((a, b) => (partyOrder.get(a.party_id) ?? 0) - (partyOrder.get(b.party_id) ?? 0));
@@ -94,12 +97,12 @@ function hash(text: string): number {
  * chosen from its id, unless that would put it beside a party with the same colour, or
  * one that is hard to tell apart, at one of its tables: then it takes the next colour that
  * does not. A party's colour therefore changes only when its neighbours change. */
-export function partyColors(event: EventData, plan: Plan | null): Map<string, string> {
+export function partyColors(event: EventData, assignments: Record<string, string> | null): Map<string, string> {
   const parties = [...new Set(event.guests.map((g) => g.party_id))].sort();
   const tablesOf = new Map<string, Set<string>>();
   const partiesAt = new Map<string, Set<string>>();
   for (const guest of event.guests) {
-    const table = plan?.assignments[guest.id];
+    const table = assignments?.[guest.id];
     if (!table) continue;
     if (!tablesOf.has(guest.party_id)) tablesOf.set(guest.party_id, new Set());
     tablesOf.get(guest.party_id)!.add(table);
@@ -154,10 +157,10 @@ export interface RuleCheck {
   detail: string;
 }
 
-/** The hard rules, checked on the plan in the browser: everyone seated, no table over
+/** The hard rules, checked on a seating in the browser: everyone seated, no table over
  * capacity, wheelchair users at accessible tables, no elder in the draught, and each
  * apart rule. The server checks every plan before saving it; this shows the result. */
-export function ruleChecks(event: EventData, plan: Plan): RuleCheck[] {
+export function ruleChecks(event: EventData, assignments: Record<string, string>): RuleCheck[] {
   const perWheelchair = wheelchairSeats(event);
   const guests = new Map(event.guests.map((g) => [g.id, g]));
   const tables = new Map(event.tables.map((t) => [t.id, t]));
@@ -168,7 +171,7 @@ export function ruleChecks(event: EventData, plan: Plan): RuleCheck[] {
   let elders = 0;
   let eldersInDraught = 0;
   for (const guest of event.guests) {
-    const table = tables.get(plan.assignments[guest.id]);
+    const table = tables.get(assignments[guest.id]);
     if (guest.uses_wheelchair) wheelchairUsers += 1;
     if (guest.is_elder) elders += 1;
     if (!table) continue;
@@ -210,8 +213,8 @@ export function ruleChecks(event: EventData, plan: Plan): RuleCheck[] {
     const [idA, idB] = rule.guest_ids;
     const nameA = guests.get(idA)?.name ?? idA;
     const nameB = guests.get(idB)?.name ?? idB;
-    const tableA = plan.assignments[idA];
-    const tableB = plan.assignments[idB];
+    const tableA = assignments[idA];
+    const tableB = assignments[idB];
     const uncles = nameA.startsWith('Uncle ') && nameB.startsWith('Uncle ');
     checks.push({
       id: `apart-${i}`,
@@ -250,38 +253,59 @@ export function attemptStats(attempts: AttemptSummary[]): AttemptStats {
   };
 }
 
-// ---- a late RSVP's changes ----
+// ---- timing ----
 
-export interface NamedMove extends Move {
-  name: string;
+/** Seconds, with two decimals under 10 s ("0.81 s") and one above ("12.4 s"). */
+export function formatSeconds(seconds: number): string {
+  return `${seconds < 10 ? seconds.toFixed(2) : seconds.toFixed(1)} s`;
 }
 
-export interface LateChange {
-  partyName: string | null;
-  tables: string[];
-  added: number;
-  moved: NamedMove[];
-  movedCount: number;
-  protectedMoved: number;
-  stage: string;
+/** How long a run took, and how it was measured. The server stamps whole seconds, so its
+ * times give a run's length only to within a second. */
+export interface RunTiming {
+  /** Measured in this browser (from sending the request until the run was seen finished),
+   * or from the server's start and finish times. */
+  source: 'browser' | 'server';
+  seconds: number;
+  /** At most this long. */
+  atMost: number;
 }
 
-/** What a late RSVP changed, with guest names; null for a plan from a solve. */
-export function lateChange(event: EventData, plan: Plan): LateChange | null {
-  if (plan.kind !== 'rsvp' || !plan.diff) return null;
-  const names = new Map(event.guests.map((g) => [g.id, g.name]));
-  const tables = Array.isArray(plan.metrics.new_party_tables)
-    ? plan.metrics.new_party_tables
-    : [...new Set(plan.diff.added.map((a) => a.table))].sort();
-  return {
-    partyName: plan.party?.name ?? null,
-    tables,
-    added: plan.diff.added.length,
-    moved: plan.diff.moved.map((m) => ({ ...m, name: names.get(m.guest) ?? m.guest })),
-    movedCount: plan.diff.moved_count,
-    protectedMoved: typeof plan.metrics.protected_moved === 'number' ? plan.metrics.protected_moved : 0,
-    stage: plan.stage,
-  };
+export function browserTiming(seconds: number): RunTiming {
+  return { source: 'browser', seconds, atMost: seconds };
+}
+
+/** A run's length from the server's timestamps, or null while it has not finished. */
+export function serverTiming(startedAt: string, finishedAt: string | null): RunTiming | null {
+  if (!finishedAt) return null;
+  const ms = Date.parse(finishedAt) - Date.parse(startedAt);
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return { source: 'server', seconds: ms / 1000, atMost: ms / 1000 + 1 };
+}
+
+/** A run's length in words: exact when measured, else to the second. */
+export function describeTiming(timing: RunTiming): string {
+  if (timing.source === 'browser') return formatSeconds(timing.seconds);
+  return timing.seconds < 1 ? 'under 1 s' : `about ${Math.round(timing.seconds)} s`;
+}
+
+export interface ParallelEvidence {
+  attempts: number;
+  /** The attempts' solver times, added up. */
+  solverSeconds: number;
+  /** The whole run took at most this long. */
+  runSeconds: number;
+}
+
+/** Proof that the attempts ran at the same time: their solver times add up to more than the
+ * whole run took. Null when the numbers do not show it: one attempt, a missing time, or
+ * times that fit attempts run one after another. */
+export function parallelEvidence(attempts: AttemptSummary[], timing: RunTiming | null): ParallelEvidence | null {
+  if (!timing || attempts.length < 2) return null;
+  const times = attempts.map((a) => a.metrics.solve_seconds);
+  if (!times.every((t): t is number => typeof t === 'number')) return null;
+  const solverSeconds = times.reduce((sum, t) => sum + t, 0);
+  return solverSeconds > timing.atMost ? { attempts: attempts.length, solverSeconds, runSeconds: timing.atMost } : null;
 }
 
 // ---- wording ----

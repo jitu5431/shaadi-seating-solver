@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
   attemptStats,
+  browserTiming,
+  describeTiming,
+  formatSeconds,
   hallLayout,
-  lateChange,
+  parallelEvidence,
   PARTY_COLORS,
   partyColors,
   ruleChecks,
   seating,
+  serverTiming,
   shortName,
   similarColors,
   wheelchairSeats,
 } from './plan';
-import { eventAfterRsvpFixture, eventFixture, execution, rsvpPlanFixture, solvePlanFixture } from './test/apiExamples';
-import type { EventData, Guest, Plan } from './types';
+import { eventFixture, execution, solvePlanFixture } from './test/apiExamples';
+import type { EventData, Guest } from './types';
 
 function guest(id: string, party: string, age = 40, wheelchair = false): Guest {
   return { id, name: `Guest ${id}`, party_id: party, age, is_elder: age >= 70, uses_wheelchair: wheelchair };
@@ -46,7 +50,7 @@ describe('hallLayout', () => {
 
 describe('seating', () => {
   it('lists the guests at each table, parties together', () => {
-    const byTable = seating(eventFixture(), solvePlanFixture());
+    const byTable = seating(eventFixture(), solvePlanFixture().assignments);
     expect(byTable.get('T26')?.map((g) => g.id)).toEqual(['G002', 'G003']);
     expect(byTable.get('T01')).toEqual([]);
   });
@@ -54,7 +58,7 @@ describe('seating', () => {
 
 describe('partyColors', () => {
   it('gives every member of a party the same colour', () => {
-    const colors = partyColors(eventFixture(), solvePlanFixture());
+    const colors = partyColors(eventFixture(), solvePlanFixture().assignments);
     expect(colors.get('P002')).toBeDefined();
     expect(PARTY_COLORS).toContain(colors.get('P002'));
   });
@@ -65,8 +69,8 @@ describe('partyColors', () => {
       ...eventFixture(),
       guests: parties.map((p, i) => guest(`G00${i + 1}`, p)),
     };
-    const plan = { ...solvePlanFixture(), assignments: Object.fromEntries(event.guests.map((g) => [g.id, 'T01'])) };
-    const colors = parties.map((p) => PARTY_COLORS.indexOf(partyColors(event, plan as Plan).get(p)!));
+    const assignments = Object.fromEntries(event.guests.map((g) => [g.id, 'T01']));
+    const colors = parties.map((p) => PARTY_COLORS.indexOf(partyColors(event, assignments).get(p)!));
     for (let i = 0; i < colors.length; i++) {
       for (let j = i + 1; j < colors.length; j++) {
         expect(colors[i]).not.toBe(colors[j]);
@@ -87,7 +91,7 @@ describe('shortName', () => {
 
 describe('ruleChecks', () => {
   it('passes every hard rule on the documented plan', () => {
-    const checks = ruleChecks(eventFixture(), solvePlanFixture());
+    const checks = ruleChecks(eventFixture(), solvePlanFixture().assignments);
     expect(checks.map((c) => `${c.label}: ${c.ok ? 'OK' : 'broken'}`)).toEqual([
       'Everyone seated: OK',
       'No table over capacity: OK',
@@ -102,7 +106,7 @@ describe('ruleChecks', () => {
     plan.assignments.G081 = plan.assignments.G375; // the uncles together
     plan.assignments.G001 = 'T35'; // an elder in a wheelchair at a draughty, inaccessible table
     delete plan.assignments.G002; // a guest without a table
-    const broken = ruleChecks(eventFixture(), plan).filter((c) => !c.ok);
+    const broken = ruleChecks(eventFixture(), plan.assignments).filter((c) => !c.ok);
     expect(broken.map((c) => c.id)).toEqual(['seated', 'wheelchair', 'draught', 'apart-0']);
     expect(broken[3].detail).toBe('Uncle Rakesh sits at T03 and Uncle Mahesh at T03.');
   });
@@ -113,7 +117,7 @@ describe('ruleChecks', () => {
     const nine = Array.from({ length: 9 }, (_, i) => guest(`X${i}`, 'PX'));
     event.guests.push(...nine);
     for (const g of nine) plan.assignments[g.id] = 'T02'; // 9 guests + Lata Das in her wheelchair = 11
-    expect(ruleChecks(event, plan).find((c) => c.id === 'capacity')).toMatchObject({ ok: false, detail: 'Over capacity: T02.' });
+    expect(ruleChecks(event, plan.assignments).find((c) => c.id === 'capacity')).toMatchObject({ ok: false, detail: 'Over capacity: T02.' });
   });
 });
 
@@ -136,18 +140,32 @@ describe('attemptStats', () => {
   });
 });
 
-describe('lateChange', () => {
-  it("names the late RSVP's moves", () => {
-    const change = lateChange(eventAfterRsvpFixture(), rsvpPlanFixture());
-    expect(change).toMatchObject({ partyName: 'Sharma family', tables: ['T07', 'T16'], added: 5, movedCount: 3, protectedMoved: 0 });
-    expect(change?.moved).toEqual([
-      { guest: 'G199', from_table: 'T07', to_table: 'T17', name: 'Meera Dubey' },
-      { guest: 'G200', from_table: 'T16', to_table: 'T35', name: 'Isha Chauhan' },
-      { guest: 'G201', from_table: 'T16', to_table: 'T35', name: 'Anil Chauhan' },
-    ]);
+describe('timing', () => {
+  it('formats seconds to two decimals under 10 s, else one', () => {
+    expect(formatSeconds(0.812)).toBe('0.81 s');
+    expect(formatSeconds(12.34)).toBe('12.3 s');
   });
 
-  it('is null for a plan from a solve', () => {
-    expect(lateChange(eventFixture(), solvePlanFixture())).toBeNull();
+  it("reads a run's length from the server's whole-second timestamps, at most a second more", () => {
+    const done = execution('solve-done');
+    const timing = serverTiming(done.startedAt, done.finishedAt);
+    expect(timing).toEqual({ source: 'server', seconds: 1, atMost: 2 });
+    expect(describeTiming(timing!)).toBe('about 1 s');
+    expect(describeTiming({ source: 'server', seconds: 0, atMost: 1 })).toBe('under 1 s');
+    expect(serverTiming(done.startedAt, null)).toBeNull();
+    expect(describeTiming(browserTiming(1.862))).toBe('1.86 s');
+  });
+
+  it('claims parallel attempts only when their solver times add up to more than the run took', () => {
+    const attempts = execution('solve-done').result!.attempts; // 0.941 + 0.951 + 0.944 + 0.95 = 3.786 s
+    const proof = parallelEvidence(attempts, browserTiming(1.9));
+    expect(proof).toMatchObject({ attempts: 4, runSeconds: 1.9 });
+    expect(proof!.solverSeconds).toBeCloseTo(3.786, 6);
+    expect(parallelEvidence(attempts, { source: 'server', seconds: 1, atMost: 2 })?.runSeconds).toBe(2);
+    expect(parallelEvidence(attempts, browserTiming(4))).toBeNull(); // could have run one after another
+    expect(parallelEvidence(attempts.slice(0, 1), browserTiming(0.1))).toBeNull();
+    expect(parallelEvidence(attempts, null)).toBeNull();
+    const untimed = attempts.map((a) => ({ ...a, metrics: {} }));
+    expect(parallelEvidence(untimed, browserTiming(0.1))).toBeNull();
   });
 });
