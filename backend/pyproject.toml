@@ -1,0 +1,12 @@
+# Backend for Shaadi Seating Solver.
+# Python 3.12 (the AWS Lambda runtime), standard library only. pytest for tests.
+#
+#   cd backend
+#   python3.12 -m venv .venv
+#   .venv/bin/pip install -r requirements-dev.txt
+#   .venv/bin/pytest
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# src/ holds the shaadi package; ../scripts holds the sample-event generator.
+pythonpath = ["src", "../scripts"]
