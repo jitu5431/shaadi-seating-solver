@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { Run } from '../useSeating';
 
 const HINT_KEY = 'shaadi-solver:hint-dismissed';
 
@@ -18,8 +17,8 @@ export function FirstVisitHint() {
   return (
     <div className="hint" role="note">
       <p>
-        <strong>New here?</strong> Press <strong>Generate seating plan</strong> to seat every guest, then add a late
-        RSVP to see who has to move.
+        <strong>New here?</strong> 1. Press <strong>Generate seating plan</strong> to seat every guest. 2. Explore the floor
+        plan: search for a guest, or press a hard rule to see it. 3. Add a late RSVP to see how few guests have to move.
       </p>
       <button
         type="button"
@@ -70,33 +69,16 @@ export function MissingEvent({ eventId, onLoadSample }: { eventId: string; onLoa
   );
 }
 
-/** A run that ended without a plan (FAILED), or a request the API refused. */
-export function RunFailure({ run, hasPlan, onDismiss }: { run: Run; hasPlan: boolean; onDismiss(): void }) {
-  const title =
-    run.kind === 'solve'
-      ? run.failedRun
-        ? 'No valid seating plan exists for this event'
-        : 'The seating plan could not be generated'
-      : run.failedRun
-        ? `${run.partyName ?? 'The late party'} cannot be seated`
-        : `The late RSVP for ${run.partyName ?? 'the party'} was not sent`;
-  const unchanged = hasPlan ? 'Nothing was saved: the previous plan is unchanged.' : 'Nothing was saved.';
-  const fix =
-    run.kind === 'solve'
-      ? 'Change the event as the message says, then generate the plan again.'
-      : 'Check the party, or free up the space the message names, then send the RSVP again.';
+/** A production build made without VITE_API_URL: there is no API to call, and the page
+ * says so rather than quietly trying localhost. */
+export function MissingApi() {
   return (
-    <div className="notice notice-error" role="alert" data-testid="run-failure">
-      <h2>
-        <span aria-hidden="true">✗ </span>
-        {title}
-      </h2>
-      <p className="failure-reason">{run.message}</p>
-      <p>{unchanged}</p>
-      {run.failedRun && <p className="muted">{fix}</p>}
-      <button type="button" className="secondary" onClick={onDismiss}>
-        Dismiss
-      </button>
+    <div className="notice notice-error" role="alert">
+      <h2>This build has no API address</h2>
+      <p>
+        Set <code>VITE_API_URL</code> to the API’s address (the <code>ApiUrl</code> output of the backend stack) where
+        the frontend is built, then build it again.
+      </p>
     </div>
   );
 }

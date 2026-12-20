@@ -19,8 +19,12 @@ interface Errors {
 interface Props {
   /** Why the form cannot be used yet (e.g. no plan), or null. */
   blockedReason: string | null;
+  /** Why it cannot be sent now (e.g. the last RSVP's outcome is unknown), or null. */
+  lockedReason?: string | null;
   busy: boolean;
   perWheelchair: number;
+  /** Late parties already seated in the plan, by name: sending one again would seat it twice. */
+  seatedParties?: string[];
   onSubmit(request: RsvpRequest): Promise<boolean>;
 }
 
@@ -44,7 +48,7 @@ function checkAge(value: string): string | null {
 
 /** A late RSVP: the party's name and one row per guest (age, wheelchair). It sends the
  * wheelchair users first, as the API expects ("the first ones listed"). */
-export function RsvpForm({ blockedReason, busy, perWheelchair, onSubmit }: Props) {
+export function RsvpForm({ blockedReason, lockedReason = null, busy, perWheelchair, seatedParties = [], onSubmit }: Props) {
   const ids = useId();
   const nextKey = useRef(2);
   const [party, setParty] = useState('');
@@ -76,6 +80,9 @@ export function RsvpForm({ blockedReason, busy, perWheelchair, onSubmit }: Props
     const name = party.trim();
     if (name === '') found.party = "Enter the party's name.";
     else if (name.length > MAX_NAME) found.party = `Use at most ${MAX_NAME} characters.`;
+    else if (seatedParties.some((seated) => seated.toLowerCase() === name.toLowerCase())) {
+      found.party = `“${name}” is already seated as a late RSVP. If this is another family, give it a different name.`;
+    }
     for (const row of rows) {
       const problem = checkAge(row.age);
       if (problem) found.ages[row.key] = problem;
@@ -85,7 +92,7 @@ export function RsvpForm({ blockedReason, busy, perWheelchair, onSubmit }: Props
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (blocked || busy) return;
+    if (blocked || busy || lockedReason !== null) return;
     const found = validate();
     setErrors(found);
     if (found.party) {
@@ -119,11 +126,17 @@ export function RsvpForm({ blockedReason, busy, perWheelchair, onSubmit }: Props
     <section className="panel rsvp" aria-labelledby={`${ids}-title`}>
       <h2 id={`${ids}-title`}>Late RSVP</h2>
       <p className="muted">
-        A family that answers late is seated in the current plan, moving as few seated guests as possible.
+        A family that answers late is seated in the current plan, moving as few seated guests as possible. Elders and
+        wheelchair users are moved only if there is no other way.
       </p>
       {blocked && (
         <p className="form-blocked" role="note">
           {blockedReason}
+        </p>
+      )}
+      {!blocked && lockedReason && (
+        <p className="form-blocked" role="note" data-testid="rsvp-locked">
+          {lockedReason}
         </p>
       )}
       <form onSubmit={submit} noValidate aria-describedby={blocked ? undefined : `${ids}-help`}>
@@ -227,7 +240,7 @@ export function RsvpForm({ blockedReason, busy, perWheelchair, onSubmit }: Props
           </p>
 
           <div className="form-actions">
-            <button type="submit" className="primary" disabled={busy}>
+            <button type="submit" className="primary" disabled={busy || lockedReason !== null}>
               Add late RSVP
             </button>
             <button type="button" className="secondary" onClick={fillExample}>

@@ -123,3 +123,30 @@ describe('RsvpForm requests', () => {
     expect(submit()).toBeDisabled();
   });
 });
+
+describe('RsvpForm duplicates', () => {
+  it('refuses a party that is already seated as a late RSVP, whatever the case', async () => {
+    const { onSubmit, user } = setup({ seatedParties: ['Sharma family'] });
+    await user.type(nameInput(), '  sharma FAMILY ');
+    await user.click(submit());
+    expect(
+      screen.getByText('“sharma FAMILY” is already seated as a late RSVP. If this is another family, give it a different name.'),
+    ).toBeInTheDocument();
+    expect(nameInput()).toHaveAttribute('aria-invalid', 'true');
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.clear(nameInput());
+    await user.type(nameInput(), 'Sharma family (cousins)');
+    await user.click(submit());
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('is locked, and says why, while the last RSVP’s outcome is unknown', async () => {
+    const reason = 'The last late RSVP’s outcome is unknown. Check its status above first, so the family is not added twice.';
+    const { onSubmit, user } = setup({ lockedReason: reason });
+    expect(screen.getByTestId('rsvp-locked')).toHaveTextContent(reason);
+    expect(submit()).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Use an example' }));
+    await user.type(nameInput(), '{Enter}'); // submitting from the keyboard is refused too
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});

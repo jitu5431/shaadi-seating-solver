@@ -1,7 +1,9 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import sampleText from '../../data/sample_event.json?raw';
 import App from './App';
+import { defaultPenalties } from './benchmark';
 import {
   eventAfterRsvpFixture,
   eventFixture,
@@ -10,24 +12,48 @@ import {
   rsvpPlanFixture,
   solvePlanFixture,
 } from './test/apiExamples';
-import { BASE_URL, example, fakeServer, noPlanYet, ok } from './test/fakeApi';
-import type { EventData, Execution } from './types';
+import { BASE_URL, example, fakeServer, noPlanYet, ok, type FakeServer } from './test/fakeApi';
+import type { DiffResponse, EventData, Execution, Guest, Plan, Rule, Table } from './types';
 
 const SOLVE_RUN = `GET /executions/${response<Execution>('solve').executionId}`;
 const RSVP_RUN = `GET /executions/${response<Execution>('rsvp').executionId}`;
 const FAIL_RUN = `GET /executions/${response<Execution>('fail-start').executionId}`;
+const RSVP_ID = response<Execution>('rsvp').executionId;
 
-function renderApp(server: ReturnType<typeof fakeServer>, eventId = 'demo') {
+function renderApp(server: FakeServer, eventId = 'demo', maxWaitMs?: number) {
   const user = userEvent.setup();
-  render(<App api={server.api} eventId={eventId} pollMs={5} />);
+  render(<App api={server.api} eventId={eventId} pollMs={5} maxWaitMs={maxWaitMs} />);
   return user;
 }
 
 const generate = () => screen.findByRole('button', { name: 'Generate seating plan' });
+const addRsvp = () => screen.getByRole('button', { name: 'Add late RSVP' });
+const outcome = () => document.querySelector('[data-outcome]');
+const posts = (server: FakeServer, key: string) => server.calls.filter((c) => c.key === key).length;
+const savedSolve = () => screen.findByText(/^Saved as plan version 1\. Total soft penalty 104/);
+const savedRsvp = () => screen.findByText(/^Saved as plan version 2: “Sharma family” is seated\./);
+
+/** The page open on plan version 1, ready for a late RSVP that the API accepts. */
+function rsvpServer(runReplies: Parameters<FakeServer['reply']>[1] = [example('rsvp'), example('rsvp-done')]) {
+  return fakeServer({
+    'GET /health': example('health'),
+    'GET /events/demo': [ok(eventFixture()), ok(eventAfterRsvpFixture())],
+    'GET /events/demo/plans/latest': [ok(solvePlanFixture()), ok(rsvpPlanFixture())],
+    [SOLVE_RUN]: example('solve-done'),
+    'POST /events/demo/rsvp': example('rsvp'),
+    [RSVP_RUN]: runReplies,
+  });
+}
+
+async function sendExampleRsvp(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: 'Use an example' }));
+  await user.click(addRsvp());
+}
 
 describe('App: generating a plan', () => {
-  it('shows the progress, then the plan with 0 hard violations', async () => {
+  it('shows each stage as it is measured, then the plan with 0 hard violations', async () => {
     const server = fakeServer({
+      'GET /health': example('health'),
       'GET /events/demo': ok(eventFixture()),
       'GET /events/demo/plans/latest': [noPlanYet, ok(solvePlanFixture())],
       'POST /events/demo/solve': example('solve'),
@@ -36,25 +62,31 @@ describe('App: generating a plan', () => {
     const user = renderApp(server);
     await user.click(await generate());
     expect(screen.getByRole('button', { name: 'Generate seating plan' })).toBeDisabled();
-    expect(server.lastBody('POST /events/demo/solve')).toEqual({ attempts: 8, seconds: 5 });
+    expect(server.lastBody('POST /events/demo/solve')).toEqual({ attempts: 4, seconds: 5 });
 
-    expect(await screen.findByText('Saved as plan version 1')).toBeInTheDocument();
-    const steps = within(screen.getByRole('region', { name: 'Generating the seating plan' })).getAllByRole('listitem');
+    expect(await savedSolve()).toBeInTheDocument();
+    const run = screen.getByRole('region', { name: 'Generating the seating plan' });
+    const steps = within(run).getAllByRole('listitem');
     expect(steps.map((s) => s.querySelector('.step-label')?.textContent)).toEqual([
-      'Preparing',
-      'Solving 4 attempts in parallel', // the documented run asked for 4
-      'Choosing the best',
+      'Preparing request',
+      'Optimizing seating — 4 attempts', // as the API accepted the run
+      'Loading saved seating plan',
       'Saved as plan version 1',
     ]);
     expect(steps.every((s) => s.getAttribute('data-state') === 'done')).toBe(true);
+    expect(steps.slice(0, 3).every((s) => /^\d+\.\d\d s$/.test(s.querySelector('.step-time')?.textContent ?? ''))).toBe(true);
+    expect(run.querySelector('.run-elapsed-value')?.textContent).toMatch(/^\d+\.\d\d s$/);
+    expect(run).toHaveTextContent('Times measured in this browser, using the local API (solver processes on the API’s computer).');
 
     expect(within(screen.getByRole('group', { name: 'Hard violations' })).getByText('0')).toBeInTheDocument();
-    expect(within(screen.getByRole('group', { name: 'Worst' })).getByText('132')).toBeInTheDocument();
-    expect(screen.getByText('Uncles apart: OK')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Uncles apart: OK/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Generate seating plan' })).toBeEnabled();
+    expect(screen.queryByTestId('benchmark')).toBeNull(); // not the original sample
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('connected to the local API');
+    expect(screen.getByRole('contentinfo')).not.toHaveTextContent(BASE_URL);
   });
 
-  it('shows each step while the run is in progress', async () => {
+  it('marks the stage in progress, with nothing estimated', async () => {
     const server = fakeServer({
       'GET /events/demo': ok(eventFixture()),
       'GET /events/demo/plans/latest': [noPlanYet, ok(solvePlanFixture())],
@@ -64,13 +96,14 @@ describe('App: generating a plan', () => {
     const release = server.hold(SOLVE_RUN);
     const user = renderApp(server);
     await user.click(await generate());
-    const solving = (await screen.findByText('Solving 4 attempts in parallel')).closest('li')!;
-    expect(solving).toHaveAttribute('data-state', 'active');
-    expect(solving).toHaveAttribute('aria-current', 'step');
-    expect(screen.getByText('Preparing').closest('li')).toHaveAttribute('data-state', 'done');
-    expect(screen.getByText('Choosing the best').closest('li')).toHaveAttribute('data-state', 'todo');
+    const optimizing = (await screen.findByText('Optimizing seating — 4 attempts', { selector: '.step-label' })).closest('li')!;
+    expect(optimizing).toHaveAttribute('data-state', 'active');
+    expect(optimizing).toHaveAttribute('aria-current', 'step');
+    expect(screen.getByText('Preparing request').closest('li')).toHaveAttribute('data-state', 'done');
+    expect(screen.getByText('Loading saved seating plan').closest('li')).toHaveAttribute('data-state', 'todo');
+    expect(document.querySelector('.run')).not.toHaveTextContent('%');
     release();
-    expect(await screen.findByText('Saved as plan version 1')).toBeInTheDocument();
+    expect(await savedSolve()).toBeInTheDocument();
   });
 
   it('shows the attempts of the saved plan when the page opens', async () => {
@@ -79,63 +112,230 @@ describe('App: generating a plan', () => {
       'GET /events/demo/plans/latest': ok(solvePlanFixture()),
       [SOLVE_RUN]: example('solve-done'),
     });
-    renderApp(server);
-    expect(await screen.findByRole('region', { name: 'Attempts compared' })).toBeInTheDocument();
+    const user = renderApp(server);
+    await user.click(await screen.findByText('Solver details'));
+    expect(screen.getByRole('region', { name: 'Attempts compared' })).toBeInTheDocument();
     expect(within(screen.getByRole('group', { name: 'Best' })).getByText('104')).toBeInTheDocument();
+    // the server's whole-second times: 18:23:54 to 18:23:55
+    expect(within(screen.getByRole('group', { name: 'Execution time' })).getByText('about 1 s')).toBeInTheDocument();
+  });
+
+  it('shows the 104 benchmark for the original sample with the default scoring only', async () => {
+    const sample = JSON.parse(sampleText) as { guests: Guest[]; tables: Table[]; rules: Rule[] };
+    const event: EventData = {
+      eventId: 'demo',
+      counts: { guests: 400, parties: 110, tables: 46, rules: 1, seatsNeeded: 410, seats: 460 },
+      ...sample,
+    };
+    // A made-up seating of the sample (no elder in the draught), scored with the default weights.
+    const open = event.tables.filter((t) => t.zone !== 'draughty');
+    const plan: Plan = { ...solvePlanFixture(), assignments: Object.fromEntries(event.guests.map((g, i) => [g.id, open[i % open.length].id])) };
+    const p = defaultPenalties(event, plan);
+    Object.assign(plan.metrics, { elder_warmth_penalty: p.warmth, party_split_penalty: p.split, seat_imbalance_penalty: p.balance });
+    plan.score = p.warmth + p.split + p.balance;
+    const server = fakeServer({ 'GET /events/demo': ok(event), 'GET /events/demo/plans/latest': ok(plan) });
+    renderApp(server);
+    expect(await screen.findByTestId('benchmark')).toHaveTextContent(
+      `Sample benchmark 104 · this plan ${plan.score} · gap ${plan.score - 104}`,
+    );
+  });
+
+  it('prints the seating chart without ages, wheelchairs or rules', async () => {
+    const server = fakeServer({ 'GET /events/demo': ok(eventFixture()), 'GET /events/demo/plans/latest': ok(solvePlanFixture()) });
+    const user = renderApp(server);
+    await user.click(await screen.findByRole('button', { name: 'Print seating chart' }));
+    expect(window.print).toHaveBeenCalledTimes(1);
+    const chart = document.querySelector('.print-chart')!;
+    expect(chart).toHaveTextContent('Event demo · plan version 1 · 8 guests at 9 tables');
+    expect(chart.querySelector('.print-table')).toHaveTextContent('T01 0 guests');
+    expect(chart).toHaveTextContent('Lata Das P001');
+    expect(chart.textContent).not.toMatch(/wheelchair|elder|age|apart|penalty/i);
   });
 });
 
 describe('App: a late RSVP', () => {
-  it('seats the family and highlights the guests who moved', async () => {
+  it('seats the family, then compares the plans: who moved, who is new, how much stayed', async () => {
+    const server = rsvpServer();
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+
+    expect(await savedRsvp()).toBeInTheDocument();
+    expect(server.lastBody('POST /events/demo/rsvp')).toEqual({ ...(request('rsvp').body as object), attempts: 2, seconds: 3 });
+    expect(screen.getByText('Optimizing seating — 2 attempts', { selector: '.step-label' })).toBeInTheDocument();
+
+    const panel = screen.getByTestId('comparison');
+    expect(within(panel).getByRole('heading', { level: 2 })).toHaveTextContent('Late RSVP accommodated');
+    // docs/api.md lists 8 of the 400 guests: 3 of those 8 moved, so 5 of 8 kept their tables.
+    expect(within(screen.getByTestId('preserved')).getByText('62.5%')).toBeInTheDocument();
+    const moves = within(within(panel).getByRole('list', { name: 'Moved guests' })).getAllByRole('listitem');
+    expect(moves.map((m) => m.getAttribute('data-guest'))).toEqual(['G199', 'G200', 'G201']);
+    expect(moves.map((m) => m.querySelector('.sr-only')?.textContent)).toEqual([
+      ', from T07 to T17',
+      ', from T16 to T35',
+      ', from T16 to T35',
+    ]);
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    // the plan before came from this page's own cache: no extra request
+    expect(posts(server, 'GET /events/demo/diff')).toBe(0);
+
+    const moved = [...document.querySelectorAll('.chip[data-moved="true"]')].map((el) => el.getAttribute('data-guest'));
+    expect(moved).toEqual(['G199', 'G200', 'G201']);
+    expect(document.querySelectorAll('.chip[data-new="true"]')).toHaveLength(5);
+    expect(within(screen.getByRole('group', { name: 'Seating preserved' })).getByText('62.5%')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Party name' })).toHaveValue('');
+  });
+
+  it('refuses to seat the same late party twice', async () => {
+    const server = rsvpServer();
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+    expect(await savedRsvp()).toBeInTheDocument();
+    await sendExampleRsvp(user);
+    expect(screen.getByText(/“Sharma family” is already seated as a late RSVP/)).toBeInTheDocument();
+    expect(posts(server, 'POST /events/demo/rsvp')).toBe(1);
+  });
+
+  it('rebuilds the plan before from the diff API, and switches between before and after', async () => {
     const server = fakeServer({
-      'GET /events/demo': [ok(eventFixture()), ok(eventAfterRsvpFixture())],
-      'GET /events/demo/plans/latest': [ok(solvePlanFixture()), ok(rsvpPlanFixture())],
-      [SOLVE_RUN]: example('solve-done'),
-      'POST /events/demo/rsvp': example('rsvp'),
-      [RSVP_RUN]: [example('rsvp'), example('rsvp-done')],
+      'GET /events/demo': ok(eventAfterRsvpFixture()),
+      'GET /events/demo/plans/latest': ok(rsvpPlanFixture()),
+      [RSVP_RUN]: example('rsvp-done'),
+      'GET /events/demo/diff': example('diff'),
     });
     const user = renderApp(server);
-    await user.click(await screen.findByRole('button', { name: 'Use an example' }));
-    await user.click(screen.getByRole('button', { name: 'Add late RSVP' }));
+    const panel = await screen.findByTestId('comparison');
+    expect(posts(server, 'GET /events/demo/diff')).toBe(1);
+    const diff = response<DiffResponse>('diff').diff;
+    const moves = within(within(panel).getByRole('list', { name: 'Moved guests' })).getAllByRole('listitem');
+    expect(moves.map((m) => [m.getAttribute('data-guest'), m.querySelector('.sr-only')?.textContent])).toEqual(
+      diff.moved.map((m) => [m.guest, `, from ${m.from_table} to ${m.to_table}`]),
+    );
 
-    expect(await screen.findByText('3 guests moved')).toBeInTheDocument();
-    expect(server.lastBody('POST /events/demo/rsvp')).toEqual(request('rsvp').body);
-    expect(screen.getByText('Saved as plan version 2')).toBeInTheDocument();
-    expect(screen.getByText('Solving 2 attempts in parallel')).toBeInTheDocument();
-
-    const moved = [...document.querySelectorAll('[data-moved="true"]')].map((el) => el.getAttribute('data-guest'));
-    expect(moved).toEqual(['G199', 'G200', 'G201']);
-    expect(document.querySelectorAll('[data-new="true"]')).toHaveLength(5);
-    const moves = within(screen.getByRole('list', { name: 'Moved guests' })).getAllByRole('listitem');
-    expect(moves.map((m) => m.textContent)).toEqual([
-      'Meera DubeyT07 → T17, from T07 to T17',
-      'Isha ChauhanT16 → T35, from T16 to T35',
-      'Anil ChauhanT16 → T35, from T16 to T35',
-    ]);
-    expect(within(screen.getByRole('group', { name: 'Families kept together' })).getByText('99.1%')).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Party name' })).toHaveValue('');
+    await user.click(screen.getByRole('radio', { name: /Before RSVP/ }));
+    expect(screen.getByText('Plan version 1, before the late RSVP')).toBeInTheDocument();
+    expect(document.querySelector('.table-card[data-table="T07"] .chip[data-guest="G199"]')).not.toBeNull();
+    await user.click(within(panel).getByRole('button', { name: 'Show the affected tables on the floor plan' }));
+    expect(screen.getByText('Plan version 2, after the late RSVP')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Show affected tables only/ })).toBeChecked();
+    expect(document.querySelectorAll('.table-card:not(.ghost)')).toHaveLength(4);
   });
 
   it('cannot be sent before there is a plan', async () => {
     const server = fakeServer({ 'GET /events/demo': ok(eventFixture()), 'GET /events/demo/plans/latest': noPlanYet });
     renderApp(server);
     expect(await screen.findByText('Generate a seating plan first, then add late guests to it.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Add late RSVP' })).toBeDisabled();
+    expect(addRsvp()).toBeDisabled();
   });
 
-  it("shows the API's answer when it refuses the request", async () => {
+  it('says the request was not accepted when the API refuses it, and that nothing started', async () => {
     const server = fakeServer({
       'GET /events/demo': ok(eventFixture()),
       'GET /events/demo/plans/latest': ok(solvePlanFixture()),
       'POST /events/demo/rsvp': example('rsvp-no-plan'),
     });
     const user = renderApp(server);
-    await user.click(await screen.findByRole('button', { name: 'Use an example' }));
-    await user.click(screen.getByRole('button', { name: 'Add late RSVP' }));
+    await sendExampleRsvp(user);
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('The late RSVP for Sharma family was not sent');
+    expect(alert).toHaveTextContent('The late RSVP for “Sharma family” was not accepted');
     expect(alert).toHaveTextContent(response<{ error: { message: string } }>('rsvp-no-plan').error.message);
+    expect(alert).toHaveTextContent('Nothing was started, and nothing was saved.');
     expect(screen.getByRole('textbox', { name: 'Party name' })).toHaveValue('Sharma family');
+  });
+
+  it('keeps the previous plan when the late party cannot be seated', async () => {
+    const failed: Execution = {
+      ...response<Execution>('rsvp-done'),
+      status: 'FAILED',
+      result: null,
+      error:
+        'Could not seat the late party: Not enough accessible space: wheelchair users need 52 seat-equivalents ' +
+        '(26 users x 2), but the accessible tables hold only 50 seats (5 tables).',
+    };
+    const server = rsvpServer(ok(failed));
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('“Sharma family” could not be seated');
+    expect(alert).toHaveTextContent('Not enough accessible space');
+    expect(alert).toHaveTextContent('Nothing was saved: the previous plan is unchanged.');
+    expect(screen.getByRole('heading', { name: /Seating quality/ })).toHaveTextContent('plan version 1');
+    expect(screen.getByText('Plan version 1')).toBeInTheDocument();
+    expect(screen.queryByTestId('comparison')).toBeNull();
+    expect(outcome()).toHaveAttribute('data-outcome', 'failed');
+  });
+});
+
+describe('App: when the page cannot tell how a run ended', () => {
+  it('checks the same run again after losing contact, without sending the RSVP again', async () => {
+    const server = rsvpServer(example('rsvp-done'));
+    server.goOffline(RSVP_RUN, 3);
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('Lost contact while the run was going');
+    expect(alert).toHaveTextContent(`The server accepted the run (execution ${RSVP_ID}).`);
+    expect(alert).toHaveTextContent('does not mean that the event cannot be seated');
+    expect(alert).not.toHaveTextContent('Nothing was saved');
+    // the form is locked, so the family cannot be sent twice
+    expect(screen.getByTestId('rsvp-locked')).toBeInTheDocument();
+    expect(addRsvp()).toBeDisabled();
+
+    await user.click(within(alert).getByRole('button', { name: 'Check status again' }));
+    expect(await savedRsvp()).toBeInTheDocument();
+    expect(posts(server, 'POST /events/demo/rsvp')).toBe(1);
+    expect(screen.getByTestId('comparison')).toBeInTheDocument();
+    expect(screen.queryByTestId('rsvp-locked')).toBeNull();
+  });
+
+  it('stops waiting after a while, says the run may still finish, and checks it on request', async () => {
+    const server = rsvpServer(example('rsvp')); // RUNNING, for as long as the page asks
+    const user = renderApp(server, 'demo', 60);
+    await sendExampleRsvp(user);
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('Still waiting for the run');
+    expect(alert).toHaveTextContent('so the page stopped waiting');
+    expect(alert).not.toHaveTextContent('could not be seated');
+
+    server.reply(RSVP_RUN, example('rsvp-done'));
+    await user.click(within(alert).getByRole('button', { name: 'Check status again' }));
+    expect(await savedRsvp()).toBeInTheDocument();
+    expect(posts(server, 'POST /events/demo/rsvp')).toBe(1);
+  });
+
+  it('does not claim success when the latest plan is not the one the run saved', async () => {
+    const other: Plan = { ...rsvpPlanFixture(), version: 3, executionId: 'rsvp-someone-else' };
+    const server = rsvpServer();
+    server.reply('GET /events/demo/plans/latest', [ok(solvePlanFixture()), ok(other)]);
+    const user = renderApp(server);
+    await sendExampleRsvp(user);
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('Not confirmed');
+    expect(alert).toHaveTextContent(`The run saved plan version 2 (execution ${RSVP_ID}), but the latest plan is version 3`);
+    expect(screen.queryByText(/^Saved as plan version/)).toBeNull();
+    expect(outcome()).toHaveAttribute('data-outcome', 'unverified');
+  });
+
+  it('looks for a new plan when the request itself got no answer', async () => {
+    const server = fakeServer({
+      'GET /events/demo': ok(eventFixture()),
+      'GET /events/demo/plans/latest': noPlanYet,
+      'POST /events/demo/solve': example('solve'),
+    });
+    server.goOffline('POST /events/demo/solve');
+    const user = renderApp(server);
+    await user.click(await generate());
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('No answer to the request');
+    expect(alert).toHaveTextContent('This does not mean that nothing was saved.');
+
+    await user.click(within(alert).getByRole('button', { name: 'Check for a new plan' }));
+    expect(await within(alert).findByText(/^No newer plan has been saved\./)).toBeInTheDocument();
+
+    server.reply('GET /events/demo/plans/latest', ok(solvePlanFixture()));
+    await user.click(within(alert).getByRole('button', { name: 'Check for a new plan' }));
+    const settled = (await screen.findByRole('heading', { name: 'Not confirmed' })).closest('[role="alert"]')!;
+    expect(settled).toHaveTextContent('A newer plan, version 1, has been saved: a new seating plan, as this request asked.');
+    expect(posts(server, 'POST /events/demo/solve')).toBe(1);
   });
 });
 
@@ -151,37 +351,12 @@ describe('App: infeasible and error states', () => {
     const user = renderApp(server, 'small-hall');
     await user.click(await generate());
     const alert = await screen.findByRole('alert');
-    expect(within(alert).getByRole('heading')).toHaveTextContent('No valid seating plan exists for this event');
+    expect(within(alert).getByRole('heading')).toHaveTextContent('The run ended without a seating plan');
     expect(alert).toHaveTextContent(response<Execution>('fail-done').error!);
     expect(alert).toHaveTextContent('Nothing was saved.');
     expect(alert).toHaveTextContent('Change the event as the message says, then generate the plan again.');
     await user.click(within(alert).getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('keeps the previous plan when a late party cannot be seated', async () => {
-    const failed: Execution = {
-      ...response<Execution>('rsvp-done'),
-      status: 'FAILED',
-      result: null,
-      error:
-        'Could not seat the late party: Not enough accessible space: wheelchair users need 52 seat-equivalents ' +
-        '(26 users x 2), but the accessible tables hold only 50 seats (5 tables).',
-    };
-    const server = fakeServer({
-      'GET /events/demo': ok(eventFixture()),
-      'GET /events/demo/plans/latest': ok(solvePlanFixture()),
-      'POST /events/demo/rsvp': example('rsvp'),
-      [RSVP_RUN]: ok(failed),
-    });
-    const user = renderApp(server);
-    await user.click(await screen.findByRole('button', { name: 'Use an example' }));
-    await user.click(screen.getByRole('button', { name: 'Add late RSVP' }));
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Sharma family cannot be seated');
-    expect(alert).toHaveTextContent('Not enough accessible space');
-    expect(alert).toHaveTextContent('Nothing was saved: the previous plan is unchanged.');
-    expect(within(screen.getByRole('heading', { name: /Plan quality/ })).getByText('version 1')).toBeInTheDocument();
   });
 
   it('says when the API cannot be reached, and tries again', async () => {
@@ -210,7 +385,7 @@ describe('App: infeasible and error states', () => {
     server.goOffline(SOLVE_RUN, 2);
     const user = renderApp(server);
     await user.click(await generate());
-    expect(await screen.findByText('Saved as plan version 1')).toBeInTheDocument();
+    expect(await savedSolve()).toBeInTheDocument();
   });
 
   it('offers to load the sample guests for an event that does not exist', async () => {
@@ -227,15 +402,22 @@ describe('App: infeasible and error states', () => {
     expect(server.calls.map((c) => c.key)).toContain('POST /events/nobody/seed');
     const stats = screen.getByRole('list', { name: 'The event in numbers' });
     expect(within(stats).getByText('Guests').previousSibling).toHaveTextContent('8');
+    expect(within(stats).getByText('Seat-equivalents').nextSibling).toHaveTextContent('9 needed');
   });
 
-  it('shows a one-line hint on the first visit until it is dismissed', async () => {
+  it('shows a short hint on the first visit until it is dismissed', async () => {
     const server = fakeServer({ 'GET /events/demo': ok(eventFixture()), 'GET /events/demo/plans/latest': noPlanYet });
     const user = renderApp(server);
     const hint = screen.getByText(/New here\?/).closest('.hint') as HTMLElement;
-    expect(hint).toHaveTextContent('New here? Press Generate seating plan to seat every guest');
+    expect(hint).toHaveTextContent('New here? 1. Press Generate seating plan to seat every guest.');
     await user.click(within(hint).getByRole('button', { name: 'Got it' }));
     expect(screen.queryByText(/New here\?/)).toBeNull();
     expect(window.localStorage.getItem('shaadi-solver:hint-dismissed')).toBe('1');
+  });
+
+  it('says so, instead of calling localhost, when the build has no API address', () => {
+    render(<App api={null} eventId="demo" />);
+    expect(screen.getByRole('heading', { name: 'This build has no API address' })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('localhost');
   });
 });
