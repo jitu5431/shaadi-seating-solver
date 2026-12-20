@@ -116,7 +116,10 @@ The weights are in `backend/src/shaadi/config.py` (`Weights`, `DEFAULT_WEIGHTS`)
 - Preserve the existing seating first. Compare valid repaired plans lexicographically by `(existing guests moved, total soft penalty)`.
 - "Moved" counts only previously seated guests whose table changes. New arrivals and cancelled guests never count.
 - Try direct insertion first, then localised moves, swaps and displacement chains. Only after those, try a wider re-optimisation.
+- Never move elders or wheelchair users unless there is no other way. The full comparison is therefore `(elders and wheelchair users moved, existing guests moved, total soft penalty)`.
+- Inside the annealing, each moved seated guest costs 25 (`Weights.moved_guest`). This steers the search towards few moves; it does not replace the lexicographic comparison.
 - Never discard the previous valid plan when a request cannot be accommodated. Report why instead.
+- Code: `backend/src/shaadi/repair.py`. CLI: `python -m shaadi.cli rsvp plan.json --party 'Sharma family' --size 5`, where `plan.json` comes from `solve --out`.
 
 ## Step 3 quality benchmark (seed-2026 sample)
 
