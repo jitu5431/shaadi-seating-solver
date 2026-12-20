@@ -18,9 +18,15 @@ export function Seating({ board, unsaved, busy, arranging, onArrange, onFree }: 
   const [search, setSearch] = useState('');
   const [leaving, setLeaving] = useState<string | null>(null);
   const { venue, guests, assignments, seats } = board;
+  const standing = board.standing ?? [];
 
   const seated = new Map<string, Guest[]>();
-  if (assignments) for (const g of guests) seated.set(assignments[g.id], [...(seated.get(assignments[g.id]) ?? []), g]);
+  if (assignments)
+    for (const g of guests) {
+      const at = assignments[g.id];
+      if (at) seated.set(at, [...(seated.get(at) ?? []), g]);
+    }
+  const seatedCount = guests.length - standing.length;
 
   const current = Math.min(floorIndex, venue.floors.length - 1);
   const floor = venue.floors[current];
@@ -30,7 +36,8 @@ export function Seating({ board, unsaved, busy, arranging, onArrange, onFree }: 
   const tableNames = new Map(venue.floors.flatMap((f) => f.items.map((i) => [i.id, itemName(i)])));
 
   function show(guest: Guest) {
-    const id = assignments![guest.id];
+    const id = assignments?.[guest.id];
+    if (!id) return; // standing: no table to show
     setFloorIndex(venue.floors.findIndex((f) => f.items.some((i) => i.id === id)));
     setTableId(id);
   }
@@ -48,7 +55,9 @@ export function Seating({ board, unsaved, busy, arranging, onArrange, onFree }: 
           <h2 id="seating-title">Seating</h2>
           <p className="hint">
             {assignments
-              ? `${guests.length} guests seated, ${seats.total - seats.used} seats free`
+              ? standing.length
+                ? `${seatedCount} guests seated, ${standing.length} standing: every seat is taken`
+                : `${guests.length} guests seated, ${seats.total - seats.used} seats free`
               : guests.length || unsaved
                 ? 'Groups sit together, and elders get their tables first.'
                 : 'Add guests first. Then this button seats everyone.'}
@@ -100,7 +109,7 @@ export function Seating({ board, unsaved, busy, arranging, onArrange, onFree }: 
                   {found.slice(0, 12).map((g) => (
                     <li key={g.id}>
                       <button type="button" className="quiet" onClick={() => show(g)}>
-                        {g.name}, {tableNames.get(assignments[g.id])}
+                        {g.name}, {assignments[g.id] ? tableNames.get(assignments[g.id]) : 'standing'}
                       </button>
                     </li>
                   ))}
@@ -143,10 +152,26 @@ export function Seating({ board, unsaved, busy, arranging, onArrange, onFree }: 
                     ))}
                     {!seated.get(table.id)?.length && <li className="hint">Nobody sits here yet.</li>}
                   </ul>
-                  <p className="hint">A freed seat goes straight to the first person waiting in Requests.</p>
+                  <p className="hint">A freed seat goes straight to the first in line: a standing guest or a request.</p>
                 </>
               ) : (
                 <p className="hint">Click a table to see who sits there.</p>
+              )}
+              {standing.length > 0 && (
+                <>
+                  <h3>Standing ({standing.length})</h3>
+                  <p className="hint">Not enough seats. The first in line gets the next freed seat.</p>
+                  <ol className="people" aria-label="Standing guests">
+                    {standing.map((s) => (
+                      <li key={s.id}>
+                        <span>
+                          {s.name}
+                          <small>{s.why.join(', ')}{s.group && `, ${s.group}`}</small>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </>
               )}
             </>
           )}
