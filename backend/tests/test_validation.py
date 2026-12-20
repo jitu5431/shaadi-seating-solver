@@ -143,3 +143,51 @@ def test_largest_apart_group_finds_the_biggest_clique():
     pairs = [("A", "B"), ("B", "C"), ("A", "C"), ("C", "D"), ("D", "E")]
     assert largest_apart_group(pairs) == ["A", "B", "C"]
     assert largest_apart_group([]) == []
+
+
+def test_elders_need_enough_draught_free_seats():
+    guests = [guest(n, f"P{n}", age=75) for n in range(1, 4)]
+    tables = [table(1, capacity=10, zone="draughty"), table(2, capacity=2)]
+    report = check_feasibility(Event(guests=guests, tables=tables))
+    assert report.errors == [
+        "Not enough draught-free seats: elders need 3 seat-equivalents (3 elders) away from the draught, "
+        "but the warm and normal tables hold only 2 seats. "
+        "Change some draughty tables to normal, or add tables away from the entrance."
+    ]
+
+
+def test_elders_who_use_wheelchairs_need_accessible_tables_away_from_the_draught():
+    guests = [guest(1, age=88, wheelchair=True)]
+    tables = [table(1, zone="draughty", accessible=True), table(2)]
+    report = check_feasibility(Event(guests=guests, tables=tables))
+    assert report.errors == [
+        "Not enough accessible seats away from the draught: elders who use wheelchairs need 2 seat-equivalents "
+        "(1 elder), but accessible warm and normal tables hold only 0 seats. "
+        "Mark another warm or normal table as accessible."
+    ]
+
+
+def test_elders_who_must_sit_apart_need_separate_draught_free_tables():
+    guests = [guest(1, "P1", age=80), guest(2, "P2", age=81)]
+    tables = [table(1), table(2, zone="draughty")]
+    report = check_feasibility(Event(guests=guests, tables=tables, rules=[apart(1, 2)]))
+    assert report.errors == [
+        "Apart rules contradict the draught rule: 2 elders must all sit at different tables "
+        "(Guest 1 (G1), Guest 2 (G2)), but the room has only 1 table away from the draught."
+    ]
+
+
+def test_elders_with_enough_draught_free_seats_pass_and_get_an_info_line():
+    guests = [guest(1, "P1", age=90), guest(2, "P1")]
+    report = check_feasibility(Event(guests=guests, tables=[table(1, zone="warm"), table(2, zone="draughty")]))
+    assert report.ok
+    assert (
+        "Draught rule: elders need 1 seat-equivalent away from the draught; the warm and normal tables hold 10 seats."
+        in report.info
+    )
+
+
+def test_no_warm_tables_is_a_warning():
+    report = check_feasibility(Event(guests=[guest(1, age=72)], tables=[table(1)]))
+    assert report.ok
+    assert report.warnings == ["No table is warm, so 1 elder will sit at normal tables."]

@@ -3,8 +3,12 @@
 * ``validate_event`` finds data errors: missing guests or tables, repeated ids,
   rules that name unknown guests or the same guest twice.
 * ``check_feasibility`` runs those checks, then looks for reasons no plan can
-  meet the hard rules (seats, accessible space, contradictory apart rules), and
-  warns where soft goals will suffer (split families, elders missing warm tables).
+  meet the hard rules (seats, accessible space, draught-free seats for elders,
+  contradictory apart rules), and warns where soft goals will suffer (split
+  families, elders missing warm tables).
+
+Standard mode applies: elders never sit at draughty tables. A relaxed mode that
+allowed it would have to be switched on explicitly; it does not exist yet.
 
 Every error is a definite reason a plan cannot exist. Passing every check does
 not prove that one does: the solver decides that.
@@ -18,7 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import WHEELCHAIR_SEATS, Event, Guest
+from .models import WHEELCHAIR_SEATS, Event, Guest, Table
 
 
 @dataclass
@@ -54,6 +58,10 @@ def _preview(items: list[str], limit: int = 5) -> str:
 def _n(count: int, noun: str) -> str:
     """'1 table', '3 tables'."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _table_seats(tables: list[Table]) -> int:
+    return sum(t.capacity for t in tables)
 
 
 def _party_seats(members: list[Guest]) -> int:
@@ -129,7 +137,7 @@ def largest_apart_group(pairs: Iterable[tuple[str, str]]) -> list[str]:
 
 
 def check_feasibility(event: Event) -> Report:
-    """Data checks plus capacity checks, with human-readable reasons."""
+    """Data checks plus capacity checks, with human-readable, actionable reasons."""
     report = validate_event(event)
     if not report.ok:
         report.info.append("Feasibility was not checked because the event data has errors.")
@@ -140,8 +148,11 @@ def check_feasibility(event: Event) -> Report:
     parties = event.parties()
     wheelchair = [g for g in guests if g.uses_wheelchair]
     elders = [g for g in guests if g.is_elder]
+    wheelchair_elders = [g for g in elders if g.uses_wheelchair]
     accessible = [t for t in tables if t.accessible]
     warm = [t for t in tables if t.zone == "warm"]
+    draught_free = [t for t in tables if t.zone != "draughty"]
+    accessible_draught_free = [t for t in accessible if t.zone != "draughty"]
     largest_table = max(t.capacity for t in tables)
 
     # 1. Total seats against seats needed.
@@ -149,13 +160,13 @@ def check_feasibility(event: Event) -> Report:
     counting = f", {_n(len(wheelchair), 'wheelchair user')} counting as {WHEELCHAIR_SEATS}" if wheelchair else ""
     if needed > total:
         report.errors.append(
-            f"Not enough seats: {needed} seat-equivalents are needed for {_n(len(guests), 'guest')}{counting}, "
+            f"Not enough seats: {_n(needed, 'seat-equivalent')} are needed for {_n(len(guests), 'guest')}{counting}, "
             f"but the tables hold only {_n(total, 'seat')} ({_n(len(tables), 'table')}). "
             f"Add at least {_n(needed - total, 'seat')}."
         )
     else:
         report.info.append(
-            f"Seats: {needed} seat-equivalents needed for {_n(len(guests), 'guest')}{counting}; "
+            f"Seats: {_n(needed, 'seat-equivalent')} needed for {_n(len(guests), 'guest')}{counting}; "
             f"the tables hold {_n(total, 'seat')} ({_n(len(tables), 'table')}), {total - needed} spare."
         )
 
@@ -170,12 +181,12 @@ def check_feasibility(event: Event) -> Report:
             )
         elif wheelchair_seats > accessible_seats:
             report.errors.append(
-                f"Not enough accessible space: wheelchair users need {wheelchair_seats} seat-equivalents ({users}), "
+                f"Not enough accessible space: wheelchair users need {_n(wheelchair_seats, 'seat-equivalent')} ({users}), "
                 f"but the accessible tables hold only {_n(accessible_seats, 'seat')} ({_n(len(accessible), 'table')})."
             )
         else:
             report.info.append(
-                f"Accessible space: wheelchair users need {wheelchair_seats} seat-equivalents ({users}); "
+                f"Accessible space: wheelchair users need {_n(wheelchair_seats, 'seat-equivalent')} ({users}); "
                 f"the accessible tables hold {_n(accessible_seats, 'seat')} ({_n(len(accessible), 'table')})."
             )
             family_seats = sum(_party_seats(parties[pid]) for pid in {g.party_id for g in wheelchair})
@@ -185,16 +196,41 @@ def check_feasibility(event: Event) -> Report:
                     f"tables have {accessible_seats}; some of these families will be split."
                 )
 
-    # 3. Parties larger than any table.
+    # 3. Elders away from the draught (a hard rule in standard mode).
+    if elders:
+        elder_seats = sum(g.seats for g in elders)
+        free_seats = _table_seats(draught_free)
+        if elder_seats > free_seats:
+            report.errors.append(
+                f"Not enough draught-free seats: elders need {_n(elder_seats, 'seat-equivalent')} "
+                f"({_n(len(elders), 'elder')}) away from the draught, but the warm and normal tables hold only "
+                f"{_n(free_seats, 'seat')}. Change some draughty tables to normal, or add tables away from the entrance."
+            )
+        else:
+            report.info.append(
+                f"Draught rule: elders need {_n(elder_seats, 'seat-equivalent')} away from the draught; "
+                f"the warm and normal tables hold {_n(free_seats, 'seat')}."
+            )
+        if wheelchair_elders and accessible:
+            needed_here = sum(g.seats for g in wheelchair_elders)
+            have = _table_seats(accessible_draught_free)
+            if needed_here > have:
+                report.errors.append(
+                    f"Not enough accessible seats away from the draught: elders who use wheelchairs need "
+                    f"{_n(needed_here, 'seat-equivalent')} ({_n(len(wheelchair_elders), 'elder')}), but accessible warm "
+                    f"and normal tables hold only {_n(have, 'seat')}. Mark another warm or normal table as accessible."
+                )
+
+    # 4. Parties larger than any table.
     for pid, members in parties.items():
         seats = _party_seats(members)
         if seats > largest_table:
             report.warnings.append(
-                f"Party {pid} needs {seats} seat-equivalents but the largest table seats {largest_table}; "
+                f"Party {pid} needs {_n(seats, 'seat-equivalent')} but the largest table seats {largest_table}; "
                 f"it will be split across at least {math.ceil(seats / largest_table)} tables."
             )
 
-    # 4. Apart rules that contradict each other or the tables.
+    # 5. Apart rules that contradict each other or the tables.
     pairs = sorted({tuple(sorted(r.guest_ids)) for r in event.rules if r.type == "apart"})
     for a, b in pairs:
         if by_id[a].party_id == by_id[b].party_id:
@@ -202,26 +238,33 @@ def check_feasibility(event: Event) -> Report:
                 f"{_label(by_id[a])} and {_label(by_id[b])} must sit apart but are both in party "
                 f"{by_id[a].party_id}; that party will be split."
             )
-    group = largest_apart_group(pairs)
-    if len(group) > len(tables):
-        report.errors.append(
-            f"Apart rules contradict each other: {len(group)} guests must all sit at different tables "
-            f"({_preview([_label(by_id[g]) for g in group])}), but the room has only {_n(len(tables), 'table')}."
-        )
-    wheelchair_ids = {g.id for g in wheelchair}
-    wheelchair_group = largest_apart_group([(a, b) for a, b in pairs if a in wheelchair_ids and b in wheelchair_ids])
-    if accessible and len(wheelchair_group) > len(accessible):
-        report.errors.append(
-            f"Apart rules contradict the accessible tables: {len(wheelchair_group)} wheelchair users must all sit "
-            f"at different tables ({_preview([_label(by_id[g]) for g in wheelchair_group])}), "
-            f"but the room has only {_n(len(accessible), 'accessible table')}."
-        )
+
+    def apart_conflict(
+        people: list[Guest], allowed: list[Table], who: str, against: str, noun: str, where: str = ""
+    ) -> None:
+        """Error if more of `people` must be mutually apart than `allowed` has tables."""
+        ids = {g.id for g in people}
+        group = largest_apart_group([(a, b) for a, b in pairs if a in ids and b in ids])
+        if allowed and len(group) > len(allowed):
+            report.errors.append(
+                f"Apart rules contradict {against}: {len(group)} {who} must all sit at different tables "
+                f"({_preview([_label(by_id[g]) for g in group])}), but the room has only "
+                f"{_n(len(allowed), noun)}{where}."
+            )
+
+    apart_conflict(guests, tables, "guests", "each other", "table")
+    apart_conflict(wheelchair, accessible, "wheelchair users", "the accessible tables", "accessible table")
+    apart_conflict(elders, draught_free, "elders", "the draught rule", "table", " away from the draught")
+    apart_conflict(
+        wheelchair_elders, accessible_draught_free, "elders who use wheelchairs",
+        "the accessible tables away from the draught", "accessible table", " away from the draught",
+    )
     if pairs:
         report.info.append(f"Apart rules: {_n(len(pairs), 'pair')} must sit at different tables.")
 
-    # 5. Elders and the scarce warm tables (soft: warnings only).
+    # 6. Elders and the scarce warm tables (soft: warnings only).
     if elders:
-        warm_seats = sum(t.capacity for t in warm)
+        warm_seats = _table_seats(warm)
         report.info.append(
             f"Elders: {_n(len(elders), 'guest')} aged 70+; warm tables: {_n(len(warm), 'table')} "
             f"with {_n(warm_seats, 'seat')}."
@@ -229,10 +272,10 @@ def check_feasibility(event: Event) -> Report:
         elder_seats = sum(g.seats for g in elders)
         family_seats = sum(_party_seats(parties[pid]) for pid in {g.party_id for g in elders})
         if not warm:
-            report.warnings.append(f"No table is warm, so {_n(len(elders), 'elder')} will sit at normal or draughty tables.")
+            report.warnings.append(f"No table is warm, so {_n(len(elders), 'elder')} will sit at normal tables.")
         elif elder_seats > warm_seats:
             report.warnings.append(
-                f"Elders need {elder_seats} seat-equivalents ({_n(len(elders), 'elder')}), but the warm tables "
+                f"Elders need {_n(elder_seats, 'seat-equivalent')} ({_n(len(elders), 'elder')}), but the warm tables "
                 f"hold only {_n(warm_seats, 'seat')}; the oldest get warm seats first."
             )
         elif family_seats > warm_seats:
