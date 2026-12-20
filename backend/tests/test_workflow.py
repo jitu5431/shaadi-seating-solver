@@ -197,8 +197,13 @@ def test_an_unexpected_error_fails_the_execution_and_is_logged(store, monkeypatc
     with caplog.at_level(logging.ERROR):
         record = store.get_execution(runner_for(store).start_solve("demo", SOLVE)["executionId"])
     assert record["status"] == "FAILED"
-    assert record["error"] == "The solve workflow stopped on an unexpected error (RuntimeError: disk on fire)."
-    assert "failed" in caplog.text
+    # The error says what happened to the data, never the exception's own text...
+    assert record["error"] == "The solve workflow stopped on an unexpected error before saving anything. The previous plan is unchanged. The details are in the server logs."
+    assert "disk on fire" not in record["error"]
+    # ...which stays in the logs, with the step and the failure's category.
+    failed = [r for r in caplog.records if r.getMessage() == "workflow step failed unexpectedly"]
+    assert failed and failed[0].stage == "ValidateAndPrepare" and failed[0].error_category == "internal"
+    assert "disk on fire" in caplog.text
 
 
 def test_a_plan_that_no_longer_fits_the_event_is_not_saved(store):
@@ -384,7 +389,7 @@ def test_a_lost_final_status_is_logged_and_the_run_still_ends(store, monkeypatch
     monkeypatch.setattr(store, "put_execution", flaky)
     with caplog.at_level(logging.ERROR):
         started = runner.start_solve("demo", SOLVE)
-    assert "Could not save the final state" in caplog.text
+    assert "could not save the final state of an execution" in caplog.text
     assert store.get_execution(started["executionId"])["status"] == "RUNNING"  # what a poller would keep seeing
     assert runner._threads == {}
 

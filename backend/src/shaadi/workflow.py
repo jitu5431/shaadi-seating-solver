@@ -42,6 +42,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .aws_errors import is_aws_error, is_transient
 from .evaluate import verify_plan
 from .models import Event, Guest
 from .ports import ConflictError, Item, Store, attempt_id, attempt_number, now_iso
@@ -74,7 +75,76 @@ ATTEMPT_STEP = "RunAttempt"
 
 class WorkflowError(Exception):
     """An expected failure. Its message is a sentence for the organiser, and becomes
-    the execution's error."""
+    the execution's error. ``category`` says what kind of failure it was, for the logs:
+
+        input        the request cannot be met as asked (e.g. a party too large)
+        not_found    no such event, or no plan to build on
+        infeasible   proven: the event cannot be seated without breaking a hard rule
+        no_plan      no attempt found a valid plan (not a proof that none exists)
+        conflict     the event or its plans changed meanwhile; nothing was saved
+        invalid_plan the independent validator refused a plan; it was not saved
+        storage      the database failed; see the message for whether anything was saved
+        internal     an unexpected error
+    """
+
+    def __init__(self, message: str, category: str = "internal") -> None:
+        super().__init__(message)
+        self.category = category
+
+
+def failure(kind: str, stage: str, exc: BaseException) -> WorkflowError:
+    """The WorkflowError for an unexpected exception in a step. The message never carries the
+    exception's own text (it can name tables or files); the logs do. Before SavePlan nothing
+    has been saved; in SavePlan the save may or may not have happened, and the message says so."""
+    saving = stage == "SavePlan"
+    if is_aws_error(exc):
+        if saving:
+            return WorkflowError(
+                "The database did not confirm the save, so it is not known whether the new plan was saved. "
+                "Reload the latest plan to check before trying again.",
+                "storage",
+            )
+        if is_transient(exc):
+            problem, then = "was busy or could not be reached", "Try again in a moment."
+        else:
+            problem, then = "refused a request", "The details are in the server logs."
+        return WorkflowError(
+            f"The database {problem}, so the {kind} stopped before saving anything. "
+            f"The previous plan is unchanged. {then}",
+            "storage",
+        )
+    if saving:
+        return WorkflowError(
+            f"The {kind} stopped on an unexpected error while saving, so it is not known whether the new plan "
+            "was saved. Reload the latest plan to check. The details are in the server logs.",
+            "internal",
+        )
+    return WorkflowError(
+        f"The {kind} workflow stopped on an unexpected error before saving anything. The previous plan is "
+        "unchanged. The details are in the server logs.",
+        "internal",
+    )
+
+
+def step_fields(stage: str, out: Mapping[str, Any]) -> Item:
+    """Numbers from a step's output for the logs: counts, scores and versions, never names."""
+    if stage == "ValidateAndPrepare":
+        return {"attempts": len(out.get("attempts") or [])}
+    if stage in ("SolveAttempts", ATTEMPT_STEP):
+        results = out.get("results") if stage == "SolveAttempts" else [out]
+        scores = [r["score"] for r in results or [] if r.get("score") is not None]
+        best = min(scores) if scores else None
+        fields: Item = {"attempts": len(results or []), "score": best}
+        if stage == ATTEMPT_STEP:
+            fields["attempt"] = attempt_number(out["attemptId"]) if out.get("attemptId") else None
+            fields["hard_violations"] = (out.get("metrics") or {}).get("hard_violations")
+        return fields
+    if stage == "SelectBest":
+        best_id = out.get("bestAttemptId")
+        return {"attempt": attempt_number(best_id) if best_id else None}
+    if stage == "SavePlan":
+        return {"version": out.get("version"), "score": out.get("score"), "moved": out.get("movedCount")}
+    return {}
 
 
 def attempt_specs(options: Mapping[str, Any], iterations_per_second: int | None = None) -> list[Item]:
@@ -91,7 +161,7 @@ def attempt_specs(options: Mapping[str, Any], iterations_per_second: int | None 
 def _load_event(store: Store, event_id: str) -> Event:
     event = store.load_event(event_id)
     if event is None:
-        raise WorkflowError(f"There is no event {event_id!r}. Create it with POST /events/{event_id}/seed.")
+        raise WorkflowError(f"There is no event {event_id!r}. Create it with POST /events/{event_id}/seed.", "not_found")
     return event
 
 
@@ -136,16 +206,19 @@ def _rank(kind: str, result: Mapping[str, Any]) -> tuple[Any, ...]:
     return (m["protected_moved"], m.get("together_rank", 2), m["moved_count"], result["score"], *ties)
 
 
-def pick_best(kind: str, results: Sequence[Mapping[str, Any]], reasons: Sequence[str] = ()) -> Mapping[str, Any]:
+def pick_best(
+    kind: str, results: Sequence[Mapping[str, Any]], reasons: Sequence[str] = (), category: str = "no_plan"
+) -> Mapping[str, Any]:
     """The winning attempt among RunAttempt summaries (see the module docstring). An attempt
-    whose score is null found no plan. Raises WorkflowError, with ``reasons``, if none did."""
+    whose score is null found no plan. Raises WorkflowError, with ``reasons``, if none did:
+    ``category`` "infeasible" when every attempt proved it, else "no_plan"."""
     ok = [r for r in results if r.get("score") is not None]
     if ok:
         return min(ok, key=lambda r: _rank(kind, r))
     what = "seat the event" if kind == "solve" else "seat the late party"
     unique = list(dict.fromkeys(reasons))
     detail = " ".join(unique) if unique else "No attempt found a valid plan."
-    raise WorkflowError(f"Could not {what}: {detail}")
+    raise WorkflowError(f"Could not {what}: {detail}", category)
 
 
 # ---- solve ----
@@ -158,7 +231,9 @@ def prepare_solve(
     event = _load_event(store, event_id)
     report = check_feasibility(event)
     if not report.ok:
-        raise WorkflowError("The event cannot be seated without breaking a hard rule: " + " ".join(report.errors))
+        raise WorkflowError(
+            "The event cannot be seated without breaking a hard rule: " + " ".join(report.errors), "infeasible"
+        )
     return event, attempt_specs(options, iterations_per_second)
 
 
@@ -188,7 +263,8 @@ def save_solve(
     if problems:
         raise WorkflowError(
             "The event changed while it was being solved (was it seeded again?), so the plan no longer fits "
-            f"it: {problems[0]} Solve it again."
+            f"it: {problems[0]} Solve it again.",
+            "conflict",
         )
     record = {
         "kind": "solve",
@@ -205,7 +281,12 @@ def save_solve(
         "reasons": best["reasons"],
         "assignments": best["assignments"],
     }
-    version = store.save_plan(event_id, record)
+    latest = store.latest_plan(event_id)
+    if latest is not None and latest.get("executionId") == execution_id:
+        # A retried SavePlan whose first try did save the plan: report that version, never save it twice.
+        version = int(latest["version"])
+    else:
+        version = store.save_plan(event_id, record)
     return {
         "version": version,
         "score": best["score"],
@@ -239,13 +320,15 @@ def prepare_rsvp(
     event = _load_event(store, event_id)
     base = store.latest_plan(event_id)
     if base is None:
-        raise WorkflowError(f"Event {event_id!r} has no seating plan yet. Solve it first with POST /events/{event_id}/solve.")
+        raise WorkflowError(
+            f"Event {event_id!r} has no seating plan yet. Solve it first with POST /events/{event_id}/solve.", "not_found"
+        )
     if set(base["assignments"]) != {g.id for g in event.guests}:
-        raise WorkflowError("The event changed while this RSVP was being prepared. Send it again.")
+        raise WorkflowError("The event changed while this RSVP was being prepared. Send it again.", "conflict")
     try:
         party = make_party(event, request["party"], request["size"], request.get("ages"), request.get("wheelchair", 0))
     except ValueError as exc:
-        raise WorkflowError(str(exc)) from None
+        raise WorkflowError(str(exc), "input") from None
     return RsvpJob(event, base, request["party"], party, attempt_specs(request, iterations_per_second))
 
 
@@ -283,7 +366,9 @@ def save_rsvp(
     merged = Event(guests=[*job.event.guests, *job.party], tables=list(job.event.tables), rules=list(job.event.rules))
     problems = verify_plan(merged, best["assignments"])
     if problems:  # never expected: repair checks its plan too
-        raise WorkflowError("The repaired plan breaks a hard rule, so it was not saved: " + " ".join(problems[:3]))
+        raise WorkflowError(
+            "The repaired plan breaks a hard rule, so it was not saved: " + " ".join(problems[:3]), "invalid_plan"
+        )
     diff = make_diff(job.base["assignments"], [g.id for g in job.party], best["assignments"])
     party = {"name": job.name, "partyId": job.party[0].party_id, "guestIds": [g.id for g in job.party]}
     record = {
@@ -312,7 +397,8 @@ def save_rsvp(
     except ConflictError:
         raise WorkflowError(
             "Another change to this event was saved while the RSVP was being seated, so it was not saved. "
-            "The previous plan is unchanged. Send the RSVP again."
+            "The previous plan is unchanged. Send the RSVP again.",
+            "conflict",
         ) from None
     return {
         "version": version,
@@ -342,7 +428,7 @@ def validate_and_prepare(
         out["attempts"] = specs
         return out
     if kind != "rsvp":
-        raise WorkflowError(f"Unknown workflow kind {kind!r}.")
+        raise WorkflowError(f"Unknown workflow kind {kind!r}.", "input")
     job = prepare_rsvp(store, event_id, state["input"], iterations_per_second)
     out.update(
         attempts=job.specs,
@@ -373,7 +459,7 @@ def attempt_inputs(store: Store, item: Mapping[str, Any]) -> tuple[Any, ...]:
         return (event.to_dict(),)
     base = store.get_plan(item["eventId"], int(item["baseVersion"]))
     if base is None or set(base["assignments"]) != {g.id for g in event.guests}:
-        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.")
+        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.", "conflict")
     return (event.to_dict(), base, list(item["party"]["guests"]))
 
 
@@ -395,10 +481,14 @@ def select_best(store: Store, state: Mapping[str, Any]) -> Item:
     plan, fails with their reasons, read from the attempts table."""
     results = state["results"]
     reasons: list[str] = []
+    category = "no_plan"
     if all(r.get("score") is None for r in results):
-        for record in store.list_attempts(state["executionId"]):
+        records = store.list_attempts(state["executionId"])
+        for record in records:
             reasons.extend(record.get("reasons") or [])
-    best = pick_best(state["kind"], results, reasons)
+        if records and all(record.get("status") == "infeasible" for record in records):
+            category = "infeasible"
+    best = pick_best(state["kind"], results, reasons, category)
     return {**state, "bestAttemptId": best["attemptId"]}
 
 
@@ -410,13 +500,15 @@ def save_plan(store: Store, state: Mapping[str, Any]) -> Item:
     number = attempt_number(state["bestAttemptId"])
     best = next((a for a in attempts if int(a["attempt"]) == number), None)
     if best is None:
-        raise WorkflowError("The winning attempt's plan is missing from the attempts table, so nothing was saved. Try again.")
+        raise WorkflowError(
+            "The winning attempt's plan is missing from the attempts table, so nothing was saved. Try again.", "storage"
+        )
     if state["kind"] == "solve":
         return save_solve(store, event_id, execution_id, best, attempts)
     event = _load_event(store, event_id)
     base = store.get_plan(event_id, int(state["baseVersion"]))
     if base is None:
-        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.")
+        raise WorkflowError("The event changed while this RSVP was being seated. Send it again.", "conflict")
     party = [Guest.from_dict(g) for g in state["party"]["guests"]]
     job = RsvpJob(event, base, state["party"]["name"], party, list(state["attempts"]))
     return save_rsvp(store, event_id, execution_id, job, best, attempts)

@@ -176,13 +176,17 @@ def test_the_local_runner_runs_the_steps_in_the_state_machines_order(caplog):
     store = InMemoryStore()
     store.replace_event("demo", load_event(SAMPLE))
     runner = LocalWorkflowRunner(store, processes=0, background=False, iterations_per_second=20_000)
-    with caplog.at_level(logging.DEBUG, logger="shaadi.local_runner"):
+    with caplog.at_level(logging.INFO, logger="shaadi.local_runner"):
         solve = runner.start_solve("demo", {"attempts": 2, "seconds": 1, "seed": 1})
         rsvp = runner.start_rsvp(
             "demo", {"party": "Sharma family", "size": 5, "ages": [72, 45, 43, 12, 9], "wheelchair": 1, "attempts": 2, "seconds": 1, "seed": 1}
         )
     for record in (solve, rsvp):
-        steps = re.findall(rf"Execution {record['executionId']}: (\w+)", caplog.text)
+        steps = [
+            r.stage
+            for r in caplog.records
+            if r.getMessage() == "workflow step finished" and r.execution_id == record["executionId"]
+        ]
         assert [s for s in steps if s != workflow.ATTEMPT_STEP] == list(workflow.STEPS)
         assert steps.count(workflow.ATTEMPT_STEP) == 2
         assert runner.describe(record["executionId"])["status"] == "SUCCEEDED"
@@ -309,5 +313,6 @@ def test_an_unexpected_error_in_a_step_becomes_a_readable_workflow_error(templat
     result = run_machine(template, "solve", _input("solve", {"attempts": 1, "seconds": 0.1, "seed": 1}), [])
     assert result["status"] == "FAILED"
     assert error_text({"status": "FAILED", "cause": result["cause"]}) == (
-        "The solve workflow stopped on an unexpected error (KeyError: 'attempts')."
+        "The solve workflow stopped on an unexpected error before saving anything. The previous plan is unchanged. The details are in the server logs."
     )
+    assert "attempts" not in result["cause"]  # the exception's text stays in the logs

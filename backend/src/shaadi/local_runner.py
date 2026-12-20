@@ -25,12 +25,15 @@ import logging
 import multiprocessing
 import os
 import threading
+import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
-from . import workflow
+from . import logs, workflow
+from .aws_errors import is_aws_error
+from .logs import log_event
 from .ports import Item, Store, new_execution, now_iso
 from .workflow import WorkflowError
 
@@ -110,22 +113,40 @@ class LocalWorkflowRunner:
 
     def _run(self, record: Item) -> None:
         kind = record["kind"]
+        started = time.perf_counter()
+        ids = {"execution_id": record["executionId"], "event_id": record["eventId"], "kind": kind}
         final = dict(record)
+        category = None
         try:
             final.update(status="SUCCEEDED", result=self._execute(record))
         except WorkflowError as exc:
             final.update(status="FAILED", error=str(exc))
-        except Exception as exc:
-            LOG.exception("Execution %s failed", record["executionId"])
-            final.update(
-                status="FAILED",
-                error=f"The {kind} workflow stopped on an unexpected error ({type(exc).__name__}: {exc}).",
-            )
+            category = exc.category
+        except Exception as exc:  # outside every step: nothing was saved
+            LOG.exception("workflow failed unexpectedly", extra=logs.fields({**ids, "operation": "workflow"}))
+            error = workflow.failure(kind, "", exc)
+            final.update(status="FAILED", error=str(error))
+            category = error.category
         final["finishedAt"] = now_iso()
+        result = final.get("result") or {}
+        log_event(
+            LOG,
+            "workflow finished",
+            level=logging.INFO if final["status"] == "SUCCEEDED" else logging.WARNING,
+            operation="workflow",
+            status=final["status"],
+            duration_ms=round((time.perf_counter() - started) * 1000),
+            attempts=len(result.get("attempts") or []) or None,
+            version=result.get("version"),
+            score=result.get("score"),
+            moved=result.get("movedCount"),
+            error_category=category,
+            **ids,
+        )
         try:
             self.store.put_execution(final)
         except Exception:
-            LOG.exception("Could not save the final state of execution %s", record["executionId"])
+            LOG.exception("could not save the final state of an execution", extra=logs.fields({**ids, "operation": "workflow"}))
         finally:
             with self._lock:
                 self._threads.pop(record["executionId"], None)
@@ -141,9 +162,27 @@ class LocalWorkflowRunner:
             "SavePlan": lambda state: workflow.save_plan(self.store, state),
         }
         state: Item = {k: record[k] for k in ("executionId", "eventId", "kind", "input")}
+        ids = {
+            "operation": "workflow step",
+            "execution_id": record["executionId"],
+            "event_id": record["eventId"],
+            "kind": record["kind"],
+        }
         for name in workflow.STEPS:
-            LOG.debug("Execution %s: %s", record["executionId"], name)
-            state = steps[name](state)
+            started = time.perf_counter()
+            try:
+                state = steps[name](state)
+            except WorkflowError as exc:
+                elapsed = round((time.perf_counter() - started) * 1000)
+                log_event(LOG, "workflow step failed", level=logging.WARNING, stage=name, duration_ms=elapsed, error_category=exc.category, **ids)
+                raise
+            except Exception as exc:
+                elapsed = round((time.perf_counter() - started) * 1000)
+                category = "storage" if is_aws_error(exc) else "internal"
+                LOG.exception("workflow step failed unexpectedly", extra=logs.fields({**ids, "stage": name, "duration_ms": elapsed, "error_category": category}))
+                raise workflow.failure(record["kind"], name, exc) from exc
+            elapsed = round((time.perf_counter() - started) * 1000)
+            log_event(LOG, "workflow step finished", stage=name, duration_ms=elapsed, **ids, **workflow.step_fields(name, state))
         return state
 
     def _solve_attempts(self, state: Item) -> Item:
@@ -154,8 +193,20 @@ class LocalWorkflowRunner:
         records = self._map(workflow.attempt_record, [(item["kind"], inputs, item["spec"]) for item in items])
         results = []
         for record in records:
-            LOG.debug("Execution %s: %s %s", state["executionId"], workflow.ATTEMPT_STEP, record["attempt"])
-            results.append(workflow.finish_attempt(self.store, state["executionId"], record))
+            result = workflow.finish_attempt(self.store, state["executionId"], record)
+            results.append(result)
+            # One line per attempt, as each RunAttempt Lambda writes on AWS (never inside the search).
+            log_event(
+                LOG,
+                "workflow step finished",
+                operation="workflow step",
+                stage=workflow.ATTEMPT_STEP,
+                execution_id=state["executionId"],
+                event_id=state["eventId"],
+                kind=state["kind"],
+                status=record.get("status"),
+                **workflow.step_fields(workflow.ATTEMPT_STEP, result),
+            )
         return {**state, "results": results}
 
     def _map(self, fn: Callable[..., Item], calls: Sequence[tuple[Any, ...]]) -> list[Item]:
@@ -170,7 +221,9 @@ class LocalWorkflowRunner:
             with self._lock:  # start a fresh pool next time
                 if self._pool is pool:
                     self._pool = None
-            raise WorkflowError("A solver worker process stopped unexpectedly (out of memory?). Try again.") from None
+            raise WorkflowError(
+                "A solver worker process stopped unexpectedly (out of memory?), so nothing was saved. Try again.", "internal"
+            ) from None
 
     def _get_pool(self) -> Executor | None:
         with self._lock:
