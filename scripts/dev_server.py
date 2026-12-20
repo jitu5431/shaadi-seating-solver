@@ -16,7 +16,14 @@ To keep the data in DynamoDB Local instead:
         backend/.venv/bin/python scripts/dev_server.py --create-tables --seed demo
 
 Like API Gateway, it answers CORS preflight (OPTIONS) requests itself, and routes
-that do not exist get a 404.
+that do not exist get a 404. It also throttles like the API Gateway stage in
+backend/template.yaml: requests that start work (POST /sessions, seed, solve, rsvp) at
+1 a second with bursts of 2, other reads at 20 a second with bursts of 40, and polling
+(GET /executions/...) not at all. A throttled request gets 429 with Retry-After.
+--write-limit and --read-limit change the limits ("off" turns one off). Throttling
+protects the machine; it is not authentication.
+
+The API's log lines are JSON (shaadi.logs), one per request, without client addresses.
 """
 
 from __future__ import annotations
@@ -24,10 +31,14 @@ from __future__ import annotations
 import argparse
 import base64
 import logging
+import math
 import re
 import sys
+import threading
+import time
 import uuid
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,16 +46,91 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 try:
-    from shaadi import api, services
+    from shaadi import api, logs, services
 except ImportError:  # not installed in this Python: use the source tree
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend" / "src"))
-    from shaadi import api, services
+    from shaadi import api, logs, services
 
 LOG = logging.getLogger("dev_server")
 
 DEFAULT_PORT = 8787
 # API Gateway accepts up to 10 MB; the handlers refuse more than 16 KB themselves.
 MAX_BODY_BYTES = 1024 * 1024
+# Throttling, as in template.yaml: (requests a second, burst) per client and class.
+WRITE_LIMIT = (1.0, 2)
+READ_LIMIT = (20.0, 40)
+# Requests that start work or write data. Polling (GET /executions/...) is never throttled.
+WRITE_ROUTES = frozenset(key for key in api.ROUTES if key.startswith("POST "))
+UNTHROTTLED_ROUTES = frozenset({"GET /executions/{executionId}"})
+
+
+class RateLimiter:
+    """Token buckets, one per key (client address and class): a full bucket holds ``burst``
+    tokens and refills at ``rate`` a second, and each request takes one. Thread-safe. Memory
+    stays bounded: idle buckets (full again) and, past ``max_keys``, the least recently
+    used ones are dropped."""
+
+    def __init__(
+        self, rate: float, burst: int, *, max_keys: int = 1024, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        if rate <= 0 or burst < 1:
+            raise ValueError("A rate limit needs a rate above 0 and a burst of at least 1.")
+        self.rate = rate
+        self.burst = burst
+        self.max_keys = max_keys
+        self.clock = clock
+        self.idle_s = burst / rate  # by then an unused bucket is full again: forgetting it changes nothing
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()  # key: (tokens, when)
+        self._lock = threading.Lock()
+
+    def take(self, key: str) -> float:
+        """Take a token for ``key``: 0.0 if the request may go ahead, else the seconds to wait."""
+        with self._lock:
+            now = self.clock()
+            tokens, when = self._buckets.pop(key, (float(self.burst), now))
+            tokens = min(float(self.burst), tokens + (now - when) * self.rate)
+            wait = 0.0
+            if tokens >= 1:
+                tokens -= 1
+            else:
+                wait = (1 - tokens) / self.rate
+            self._buckets[key] = (tokens, now)  # the most recently used go last
+            while self._buckets:
+                _, (_, oldest) = next(iter(self._buckets.items()))
+                if len(self._buckets) <= self.max_keys and now - oldest < self.idle_s:
+                    break
+                self._buckets.popitem(last=False)
+            return wait
+
+    def __len__(self) -> int:
+        return len(self._buckets)
+
+
+def parse_limit(text: str) -> tuple[float, int] | None:
+    """ "RATE/BURST" (e.g. "1/2") as (rate, burst), or None for "off"."""
+    if text.strip().lower() == "off":
+        return None
+    try:
+        rate_text, burst_text = text.split("/")
+        rate, burst = float(rate_text), int(burst_text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not RATE/BURST, e.g. 1/2, or off") from None
+    if not (math.isfinite(rate) and rate > 0 and burst >= 1):
+        raise argparse.ArgumentTypeError(f"{text!r}: the rate must be above 0 and the burst at least 1")
+    return rate, burst
+
+
+# Off until main() sets them from --write-limit and --read-limit; tests set their own.
+LIMITERS: dict[str, RateLimiter | None] = {"write": None, "read": None}
+
+
+def throttle(route_key: str, client: str) -> float:
+    """Seconds the client must wait before this request, or 0.0 to go ahead."""
+    if route_key in UNTHROTTLED_ROUTES:
+        return 0.0
+    kind = "write" if route_key in WRITE_ROUTES else "read"
+    limiter = LIMITERS.get(kind)
+    return limiter.take(f"{kind}:{client}") if limiter is not None else 0.0  # (an empty limiter has len 0)
 
 
 def compile_routes(route_keys: list[str]) -> list[tuple[str, str, re.Pattern[str]]]:
@@ -166,11 +252,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _origin(self) -> str:
+    def _origin(self) -> str | None:
         try:
-            return services.get().cors_origin
+            setting = services.get().cors_origin
         except Exception:
-            return "*"
+            setting = "*"
+        return api.allowed_origin(setting, self.headers.get("Origin"))
 
     def _handle(self) -> None:
         try:
@@ -185,11 +272,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self.rfile.read(length) if length else None
         event = build_event(self.command, self.path, dict(self.headers.items()), body, self.client_address[0])
-        if event["routeKey"] == "$default":
+        route_key = event["routeKey"]
+        if route_key == "$default":
             path = event["rawPath"]
-            response = api.error(404, "not_found", f"There is no route {self.command} {path}.", self._origin())
+            response = api.error(404, "not_found", f"There is no route {self.command} {path[:200]}.", self._origin())
         else:
-            response = api.route(event, LambdaContext())
+            wait = throttle(route_key, self.client_address[0])
+            if wait > 0:
+                retry_after = max(1, math.ceil(wait))
+                logs.log_event(LOG, "request throttled", level=logging.WARNING, route=route_key, http_status=429, retry_after_s=retry_after)
+                message = f"Too many requests: wait {retry_after} second{'s' if retry_after > 1 else ''} before trying again."
+                response = api.error(429, "rate_limited", message, self._origin(), {"retry-after": str(retry_after)})
+            else:
+                response = api.route(event, LambdaContext())
         self._send(response)
 
     def _send(self, response: Mapping[str, Any]) -> None:
@@ -203,7 +298,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def log_message(self, format: str, *args: Any) -> None:
-        LOG.info("%s %s", self.address_string(), format % args)
+        # The API logs every request itself, as JSON without the client's address. The
+        # server's own access line (with the address and path) is kept for debugging only.
+        LOG.debug(format, *args)
 
 
 def make_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
@@ -218,12 +315,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port (default {DEFAULT_PORT})")
     parser.add_argument("--seed", metavar="EVENT_ID", help="load the sample event under this id first, e.g. demo")
     parser.add_argument(
+        "--write-limit",
+        type=parse_limit,
+        default=WRITE_LIMIT,
+        metavar="RATE/BURST",
+        help="throttle POST requests per client (default 1/2, as on AWS; off to turn off)",
+    )
+    parser.add_argument(
+        "--read-limit",
+        type=parse_limit,
+        default=READ_LIMIT,
+        metavar="RATE/BURST",
+        help="throttle other requests per client, polling excepted (default 20/40; off to turn off)",
+    )
+    parser.add_argument(
         "--create-tables",
         action="store_true",
         help="create the DynamoDB tables first, in DynamoDB Local (needs AWS_ENDPOINT_URL)",
     )
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logs.configure()
+    LIMITERS["write"] = RateLimiter(*args.write_limit) if args.write_limit else None
+    LIMITERS["read"] = RateLimiter(*args.read_limit) if args.read_limit else None
 
     if args.create_tables:
         from shaadi.dynamo_store import create_tables, endpoint_url

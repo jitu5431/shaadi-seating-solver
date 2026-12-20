@@ -206,3 +206,68 @@ def test_the_script_serves_solves_and_stops_cleanly(tmp_path):
             process.kill()
             raise
     assert process.returncode == 0
+
+
+# ---- throttling ----
+
+
+def test_the_rate_limiter_is_a_token_bucket_per_key():
+    now = [0.0]
+    limiter = dev_server.RateLimiter(1.0, 2, clock=lambda: now[0])
+    assert limiter.take("a") == 0 and limiter.take("a") == 0  # a burst of 2
+    assert limiter.take("a") == pytest.approx(1.0)  # then one a second
+    assert limiter.take("b") == 0  # every client has its own bucket
+    now[0] = 1.0
+    assert limiter.take("a") == 0
+    assert limiter.take("a") == pytest.approx(1.0)
+
+
+def test_the_rate_limiter_forgets_idle_clients_and_stays_small():
+    now = [0.0]
+    limiter = dev_server.RateLimiter(1.0, 2, max_keys=3, clock=lambda: now[0])
+    for key in "abcdefg":
+        limiter.take(key)
+    assert len(limiter) == 3  # the least recently used are dropped
+    now[0] = 10.0  # long enough for every bucket to be full again: nothing to remember
+    limiter.take("z")
+    assert len(limiter) == 1
+
+
+def test_limits_on_the_command_line():
+    assert dev_server.parse_limit("1/2") == (1.0, 2)
+    assert dev_server.parse_limit("0.5/1") == (0.5, 1)
+    assert dev_server.parse_limit("off") is None
+    for bad in ("1", "0/2", "1/0", "x/y", "nan/2"):
+        with pytest.raises(Exception):
+            dev_server.parse_limit(bad)
+
+
+@pytest.fixture()
+def limits():
+    saved = dict(dev_server.LIMITERS)
+    dev_server.LIMITERS.update(write=dev_server.RateLimiter(1.0, 2), read=dev_server.RateLimiter(1.0, 1))
+    yield
+    dev_server.LIMITERS.update(saved)
+
+
+def test_writes_are_throttled_with_429_and_retry_after_but_polling_never(server, limits):
+    port = server
+    statuses = [request(port, "POST", "/sessions")[0] for _ in range(3)]
+    assert statuses == [201, 201, 429]
+    status, headers, body = request(port, "POST", "/events/demo/seed")
+    assert status == 429 and body["error"]["code"] == "rate_limited"
+    assert headers["retry-after"] == "1"
+    assert body["error"]["message"] == "Too many requests: wait 1 second before trying again."
+    assert headers["access-control-allow-origin"] == "http://localhost:5173"  # the browser can read the 429
+    # Polling an execution is never throttled, even with the read limit at 1 a second.
+    for _ in range(5):
+        assert request(port, "GET", "/executions/solve-" + "0" * 32)[0] == 404
+    assert request(port, "GET", "/health")[0] == 200
+    assert request(port, "GET", "/health")[0] == 429
+
+
+def test_a_browser_from_another_origin_gets_no_cors_headers(server):
+    status, headers, _ = request(server, "GET", "/health", headers={"Origin": "https://evil.example"})
+    assert status == 200 and "access-control-allow-origin" not in headers
+    status, headers, _ = request(server, "GET", "/health", headers={"Origin": "http://localhost:5173"})
+    assert headers["access-control-allow-origin"] == "http://localhost:5173"

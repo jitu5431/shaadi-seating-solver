@@ -27,7 +27,8 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 1000 } } }],
   webServer: [
     {
-      command: `../backend/.venv/bin/python ../scripts/dev_server.py --host 127.0.0.1 --port ${API_PORT}`,
+      // The tests start many solves in a row: higher limits than the AWS-like defaults, still on.
+      command: `../backend/.venv/bin/python ../scripts/dev_server.py --host 127.0.0.1 --port ${API_PORT} --write-limit 20/40`,
       url: `${API_URL}/health`,
       reuseExistingServer: false,
       timeout: 60_000,
