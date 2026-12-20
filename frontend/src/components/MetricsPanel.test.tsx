@@ -12,6 +12,11 @@ function tile(name: string, container: HTMLElement = document.body): HTMLElement
   return within(container).getByRole('group', { name });
 }
 
+/** A tile's value: "18 of 20" is the count and a smaller total, so it is matched as one text. */
+function value(name: string, container: HTMLElement = document.body): HTMLElement {
+  return tile(name, container).querySelector<HTMLElement>('.tile-number')!;
+}
+
 const health = response<Health>('health');
 
 interface Shown {
@@ -60,14 +65,14 @@ describe('MetricsPanel after a solve', () => {
   it('shows the plan quality, most important first', () => {
     solved();
     expect(screen.getByRole('heading', { name: /Seating quality/ })).toHaveTextContent('plan version 1');
-    expect(within(tile('Guests seated')).getByText('400 of 400')).toBeInTheDocument();
+    expect(value('Guests seated')).toHaveTextContent(/^400 of 400$/);
     expect(within(tile('Hard violations')).getByText('0')).toBeInTheDocument();
     expect(within(tile('Hard violations')).getByText('Every hard rule holds.')).toBeInTheDocument();
     expect(tile('Hard violations')).toHaveAttribute('data-status', 'good');
-    expect(within(tile('Elder warmth')).getByText('18 of 20')).toBeInTheDocument();
+    expect(value('Elder warmth')).toHaveTextContent(/^18 of 20$/);
     expect(tile('Elder warmth')).toHaveTextContent('Elders at warm tables; 2 at normal tables, 0 in the draught.');
-    expect(within(tile('Wheelchair accessibility')).getByText('10 of 10')).toBeInTheDocument();
-    expect(within(tile('Families kept together')).getByText('110 of 110')).toBeInTheDocument();
+    expect(value('Wheelchair accessibility')).toHaveTextContent(/^10 of 10$/);
+    expect(value('Families kept together')).toHaveTextContent(/^110 of 110$/);
     expect(tile('Families kept together')).toHaveTextContent('100% of parties sit at one table.');
     expect(within(tile('Total soft penalty')).getByText('104')).toBeInTheDocument();
     expect(tile('Total soft penalty')).toHaveTextContent('Elder warmth 80 + family split 0 + seat balance 24. Lower is better.');
@@ -176,8 +181,8 @@ describe('MetricsPanel after a late RSVP', () => {
     expect(within(tile('Hard violations', repair)).getByText('0')).toBeInTheDocument();
     // One hard-violations tile only: the repair's.
     expect(screen.getAllByRole('group', { name: 'Hard violations' })).toHaveLength(1);
-    expect(within(tile('Families kept together')).getByText('110 of 111')).toBeInTheDocument();
-    expect(within(tile('Elder warmth')).getByText('18 of 21')).toBeInTheDocument();
+    expect(value('Families kept together')).toHaveTextContent(/^110 of 111$/);
+    expect(value('Elder warmth')).toHaveTextContent(/^18 of 21$/);
   });
 
   it('shows the attempt the backend selected, with the ranking that chose it', async () => {

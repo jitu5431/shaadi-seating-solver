@@ -11,6 +11,29 @@ const SIZES = [
   { width: 768, height: 1024 },
   { width: 390, height: 844 },
 ];
+const DESKTOP = SIZES.slice(0, 3);
+
+// The layout must not fit only macOS's system font. Linux's default sans-serif, DejaVu Sans, is
+// much wider, and CI found two layouts that broke with it. Verdana (macOS and Windows) is a
+// little wider still; where it is missing, as on Linux, DejaVu Sans is used.
+const FONTS = [
+  { name: "the page's own font", css: '' },
+  { name: 'a wide font', css: "body, body * { font-family: Verdana, 'DejaVu Sans', sans-serif !important; }" },
+];
+
+/** Runs check at each size, in each font: the page's own first, then the wide one. */
+async function inEachFont(page: Page, sizes: { width: number; height: number }[], check: (where: string) => Promise<void>) {
+  for (const font of FONTS) {
+    if (font.css) {
+      await page.addStyleTag({ content: font.css });
+      await page.evaluate(() => document.fonts.ready);
+    }
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      await check(`${size.width} px wide, in ${font.name}`);
+    }
+  }
+}
 
 async function plan(page: Page, { lateRsvp }: { lateRsvp: boolean }) {
   const id = `e2e-layout-${Date.now().toString(36)}`;
@@ -33,24 +56,29 @@ test('no page size scrolls sideways, with a plan and a late RSVP on screen', asy
   }
 });
 
-test('the seating quality tiles fill their row on a wide screen', async ({ page }) => {
-  // A regression: the grid left an empty column at 1440 px, squeezing "400 of 400" onto two lines.
-  await page.setViewportSize({ width: 1440, height: 900 });
+test('the seating quality tiles fill one row, each value on one line, in any font', async ({ page }) => {
+  // Regressions: the grid left an empty column at 1440 px, squeezing "400 of 400" onto two lines.
+  // Then CI found it on two lines again in Linux's wider font, and on macOS it was on two lines
+  // at 1366 and 1280 px.
   await plan(page, { lateRsvp: false });
-  const boxes = await page.locator('.metrics > .tiles:not(.tiles-repair)').evaluate((grid) => {
-    const outer = grid.getBoundingClientRect();
-    const tiles = [...grid.children].map((tile) => tile.getBoundingClientRect());
-    return { right: outer.right, tops: tiles.map((t) => Math.round(t.top)), lastRight: tiles[tiles.length - 1].right };
+  await expect(page.getByRole('group', { name: 'Guests seated', exact: true }).locator('.tile-number')).toHaveText('400 of 400');
+  await inEachFont(page, DESKTOP, async (where) => {
+    const grid = await page.locator('.metrics > .tiles:not(.tiles-repair)').evaluate((grid) => ({
+      right: grid.getBoundingClientRect().right,
+      tiles: [...grid.children].map((tile) => {
+        const value = tile.querySelector('.tile-number')!;
+        return {
+          top: Math.round(tile.getBoundingClientRect().top),
+          right: tile.getBoundingClientRect().right,
+          value: value.textContent,
+          lines: value.getBoundingClientRect().height / parseFloat(getComputedStyle(value).fontSize),
+        };
+      }),
+    }));
+    expect(new Set(grid.tiles.map((t) => t.top)).size, `one row, ${where}`).toBe(1);
+    expect(Math.abs(grid.right - grid.tiles[grid.tiles.length - 1].right), `no empty column, ${where}`).toBeLessThanOrEqual(1);
+    for (const tile of grid.tiles) expect(tile.lines, `"${tile.value}" on one line, ${where}`).toBeLessThan(2);
   });
-  expect(new Set(boxes.tops).size).toBe(1); // one row
-  expect(Math.abs(boxes.right - boxes.lastRight)).toBeLessThanOrEqual(1);
-  const seated = page.getByRole('group', { name: 'Guests seated', exact: true }).locator('.tile-number');
-  await expect(seated).toHaveText('400 of 400');
-  const { height, fontSize } = await seated.evaluate((el) => ({
-    height: el.getBoundingClientRect().height,
-    fontSize: parseFloat(getComputedStyle(el).fontSize),
-  }));
-  expect(height).toBeLessThan(fontSize * 2); // one line, not two
 });
 
 test('the hall map key shows the accessible-table ring', async ({ page }) => {
@@ -68,25 +96,28 @@ test('the hall map key shows the accessible-table ring', async ({ page }) => {
   expect(border.colour).not.toBe('rgba(0, 0, 0, 0)');
 });
 
-test('the late RSVP form keeps each guest on one line, with Remove at the end', async ({ page }) => {
-  // A regression: the age box was too wide for the form's column, which pushed Remove out of line.
-  await page.setViewportSize({ width: 1440, height: 900 });
+test('the late RSVP form keeps each guest on one line, with Remove at the end, in any font', async ({ page }) => {
+  // Regressions: the age box was too wide for the form's column, which pushed Remove out of line.
+  // Then CI found Remove on a line of its own in Linux's wider font: the row had fitted with 2 px
+  // to spare.
   await plan(page, { lateRsvp: false });
   await page.getByRole('button', { name: 'Add a guest' }).click();
-  const rows = await page.locator('.guest-row').evaluateAll((items) =>
-    items.map((row) => {
-      const box = row.getBoundingClientRect();
-      const contentRight = box.right - parseFloat(getComputedStyle(row).paddingRight);
-      const centres = [...row.children].map((child) => {
-        const b = child.getBoundingClientRect();
-        return b.top + b.height / 2;
-      });
-      return { gap: contentRight - row.querySelector('button.quiet')!.getBoundingClientRect().right, spread: Math.max(...centres) - Math.min(...centres) };
-    }),
-  );
-  expect(rows).toHaveLength(2);
-  for (const row of rows) {
-    expect(Math.abs(row.gap)).toBeLessThanOrEqual(1); // Remove ends the row
-    expect(row.spread).toBeLessThanOrEqual(8); // number, age, wheelchair and Remove on one line
-  }
+  await inEachFont(page, DESKTOP, async (where) => {
+    const rows = await page.locator('.guest-row').evaluateAll((items) =>
+      items.map((row) => {
+        const box = row.getBoundingClientRect();
+        const contentRight = box.right - parseFloat(getComputedStyle(row).paddingRight);
+        const centres = [...row.children].map((child) => {
+          const b = child.getBoundingClientRect();
+          return b.top + b.height / 2;
+        });
+        return { gap: contentRight - row.querySelector('button.quiet')!.getBoundingClientRect().right, spread: Math.max(...centres) - Math.min(...centres) };
+      }),
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Math.abs(row.gap), `Remove ends the row, ${where}`).toBeLessThanOrEqual(1);
+      expect(row.spread, `number, age, wheelchair and Remove on one line, ${where}`).toBeLessThanOrEqual(8);
+    }
+  });
 });

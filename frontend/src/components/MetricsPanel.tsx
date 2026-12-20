@@ -25,6 +25,16 @@ interface Props {
 
 type Status = 'good' | 'bad' | 'warn';
 
+/** "18 of 20": the count in full size, the total smaller, so that the value fits a tile on one
+ * line even in a wide font (Linux's DejaVu Sans, Verdana). It still reads "18 of 20". */
+function OutOf({ count, total }: { count: number; total: number }) {
+  return (
+    <>
+      {count} <span className="tile-total">of {total}</span>
+    </>
+  );
+}
+
 export function Tile({ label, value, note, status }: { label: string; value: ReactNode; note?: ReactNode; status?: Status }) {
   const id = useId();
   return (
@@ -102,7 +112,7 @@ export function MetricsPanel({ plan, timing, comparison, benchmark }: Props) {
       <div className="tiles">
         <Tile
           label="Guests seated"
-          value={`${m.guests_seated} of ${m.guests_total}`}
+          value={<OutOf count={m.guests_seated} total={m.guests_total} />}
           status={m.guests_seated === m.guests_total ? 'good' : 'bad'}
         />
         {plan.kind === 'solve' && (
@@ -115,18 +125,18 @@ export function MetricsPanel({ plan, timing, comparison, benchmark }: Props) {
         )}
         <Tile
           label="Elder warmth"
-          value={`${m.elders_at_warm} of ${m.elders_total}`}
+          value={<OutOf count={m.elders_at_warm} total={m.elders_total} />}
           note={`Elders at warm tables; ${m.elders_at_normal} at normal tables, ${m.elders_at_draughty} in the draught.`}
         />
         <Tile
           label="Wheelchair accessibility"
-          value={`${m.wheelchair_at_accessible} of ${m.wheelchair_total}`}
+          value={<OutOf count={m.wheelchair_at_accessible} total={m.wheelchair_total} />}
           status={m.wheelchair_at_accessible === m.wheelchair_total ? 'good' : 'bad'}
           note="Wheelchair users at accessible tables."
         />
         <Tile
           label="Families kept together"
-          value={`${m.parties_kept_together} of ${m.parties_total}`}
+          value={<OutOf count={m.parties_kept_together} total={m.parties_total} />}
           note={`${formatPercent(m.parties_kept_together_pct)} of parties sit at one table.`}
         />
         <Tile
