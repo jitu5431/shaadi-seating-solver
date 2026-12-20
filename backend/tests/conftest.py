@@ -2,12 +2,27 @@
 
 The tests never touch a real AWS account. boto3 gets fake credentials, a fixed region,
 no profile and no custom endpoint, and every AWS call runs inside moto's mock.
+
+Integration mode: with AWS_ENDPOINT_URL pointing at DynamoDB Local on this machine
+(scripts/local_aws_up.sh starts it on http://localhost:8000), the tests that use the
+``dynamodb`` fixture run against DynamoDB Local instead of moto:
+
+    AWS_ENDPOINT_URL=http://localhost:8000 .venv/bin/python -m pytest
 """
 
 import os
+import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+
+DYNAMODB_LOCAL = os.environ.get("AWS_ENDPOINT_URL", "")
+if DYNAMODB_LOCAL and urlsplit(DYNAMODB_LOCAL).hostname not in ("localhost", "127.0.0.1"):
+    raise RuntimeError(
+        f"AWS_ENDPOINT_URL={DYNAMODB_LOCAL} is not on this machine. The tests only run against "
+        "moto or DynamoDB Local (http://localhost:8000), never against AWS."
+    )
 
 for _name in (
     "AWS_PROFILE",
@@ -46,14 +61,29 @@ SAMPLE = ROOT / "data" / "sample_event.json"
 
 
 @pytest.fixture()
-def moto_db():
-    """A mocked DynamoDB with the stack's five tables."""
+def dynamodb(monkeypatch):
+    """The stack's five tables: in moto's mock, or in integration mode in DynamoDB Local,
+    as fresh tables with names of their own that are deleted afterwards."""
     import boto3
-    from moto import mock_aws
 
-    from shaadi.dynamo_store import create_tables
+    from shaadi.dynamo_store import TABLES, create_tables
 
-    with mock_aws():
-        db = boto3.resource("dynamodb", region_name="ap-south-1")
-        create_tables(db)
+    if not DYNAMODB_LOCAL:
+        from moto import mock_aws
+
+        with mock_aws():
+            db = boto3.resource("dynamodb", region_name="ap-south-1")
+            create_tables(db)
+            yield db
+        return
+
+    prefix = f"test-{uuid.uuid4().hex[:8]}-"
+    for env, (default, *_) in TABLES.items():
+        monkeypatch.setenv(env, prefix + default)
+    db = boto3.resource("dynamodb", region_name="ap-south-1", endpoint_url=DYNAMODB_LOCAL)
+    names = create_tables(db)
+    try:
         yield db
+    finally:
+        for name in names:
+            db.Table(name).delete()

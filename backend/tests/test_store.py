@@ -28,7 +28,7 @@ def store(request):
     if request.param == "memory":
         yield InMemoryStore()
     else:
-        db = request.getfixturevalue("moto_db")
+        db = request.getfixturevalue("dynamodb")
         s = dynamo.dynamo_store(db)
         s.page_size = 50  # several pages for 400 guests
         yield s
@@ -216,32 +216,32 @@ def _count_queries(db) -> list[str]:
     return calls
 
 
-def test_dynamo_store_follows_query_pages(moto_db, sample):
-    store = dynamo.dynamo_store(moto_db)
+def test_dynamo_store_follows_query_pages(dynamodb, sample):
+    store = dynamo.dynamo_store(dynamodb)
     store.page_size = 7
     store.replace_event("demo", sample)
-    calls = _count_queries(moto_db)
+    calls = _count_queries(dynamodb)
     assert store.load_event("demo") == sample
     assert len(calls) > 400 // 7  # 400 guests, 46 tables and a rule came back in many pages
 
 
-def test_dynamo_store_keeps_attempts_and_executions_for_seven_days(moto_db):
-    store = dynamo.dynamo_store(moto_db)
+def test_dynamo_store_keeps_attempts_and_executions_for_seven_days(dynamodb):
+    store = dynamo.dynamo_store(dynamodb)
     before = int(time.time())
     store.put_attempt("solve-x", 3, {"seed": 4})
     store.put_execution({"executionId": "solve-x", "status": "RUNNING"})
-    table = moto_db.Table("shaadi-attempts")
+    table = dynamodb.Table(dynamo.table_names()["ATTEMPTS_TABLE"])
     attempt = table.get_item(Key={"executionId": "solve-x", "attemptId": "attempt-003"})["Item"]
     execution = table.get_item(Key={"executionId": "solve-x", "attemptId": "execution"})["Item"]
     week = 7 * 24 * 3600
     for item in (attempt, execution):
         assert before + week <= int(item[TTL_ATTRIBUTE]) <= int(time.time()) + week
-    ttl = moto_db.meta.client.describe_time_to_live(TableName="shaadi-attempts")["TimeToLiveDescription"]
+    ttl = dynamodb.meta.client.describe_time_to_live(TableName=dynamo.table_names()["ATTEMPTS_TABLE"])["TimeToLiveDescription"]
     assert ttl["AttributeName"] == TTL_ATTRIBUTE and ttl["TimeToLiveStatus"] == "ENABLED"
 
 
-def test_dynamo_store_takes_the_next_version_when_another_writer_wins(moto_db, monkeypatch):
-    store = dynamo.dynamo_store(moto_db)
+def test_dynamo_store_takes_the_next_version_when_another_writer_wins(dynamodb, monkeypatch):
+    store = dynamo.dynamo_store(dynamodb)
     store.save_plan("demo", _plan())
     real_latest = store.latest_plan
     stale = iter([None])  # the first look misses version 1, as if another writer just saved it
@@ -253,8 +253,8 @@ def test_dynamo_store_takes_the_next_version_when_another_writer_wins(moto_db, m
         store.save_plan("demo", _plan())
 
 
-def test_dynamo_store_passes_other_errors_through(moto_db):
-    missing = moto_db.Table("no-such-table")
+def test_dynamo_store_passes_other_errors_through(dynamodb):
+    missing = dynamodb.Table("no-such-table")
     store = DynamoStore(missing, missing, missing, missing, missing)
     with pytest.raises(Exception, match="ResourceNotFound|non-existent|not found"):
         store.save_plan("demo", _plan(), version=1)

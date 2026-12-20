@@ -321,7 +321,7 @@ def test_rsvp_refuses_a_plan_that_does_not_match_the_event(store):
 
 @pytest.fixture(params=["memory", "dynamodb"])
 def sample_store(request):
-    store = InMemoryStore() if request.param == "memory" else dynamo_store(request.getfixturevalue("moto_db"))
+    store = InMemoryStore() if request.param == "memory" else dynamo_store(request.getfixturevalue("dynamodb"))
     store.replace_event("demo", load_event(SAMPLE))
     return store
 
