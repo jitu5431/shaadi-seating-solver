@@ -29,9 +29,12 @@ These are not AWS checks, but the deploy depends on them:
   - the two state machines and the four step functions;
   - the new routes: `GET /health`, `POST /events/{eventId}/solve`, `GET /executions/{executionId}`, `POST /events/{eventId}/rsvp` and `GET /events/{eventId}/diff`;
   - for the API functions: `WORKFLOW_BACKEND=aws`, `SOLVE_STATE_MACHINE_ARN` and `RSVP_STATE_MACHINE_ARN`, with `states:StartExecution` on their own state machine only, and `states:DescribeExecution` and `states:GetExecutionHistory` on the two state machines' executions.
-- [ ] **W4.** Extend `docs/iam/shaadi-deployer-policy.json` for Step Functions. **Still open.** The deployer needs:
-  - `states:*StateMachine*` and tagging on `arn:aws:states:ap-south-1:ACCOUNT_ID:stateMachine:shaadi-*`;
-  - `iam:PassRole` for the state machine roles to `states.amazonaws.com` (today it allows only `lambda.amazonaws.com`).
+- [x] **W4.** `docs/iam/shaadi-deployer-policy.json` covers Step Functions, with the permissions that the CloudFormation resource schema of `AWS::StepFunctions::StateMachine` lists for create, update and delete:
+  - create, update, delete, describe and tag the state machines `arn:aws:states:ap-south-1:ACCOUNT_ID:stateMachine:shaadi-*`;
+  - `iam:PassRole` of the stack's roles to `states.amazonaws.com` as well as `lambda.amazonaws.com`;
+  - `s3:GetObjectVersion` as well as `s3:GetObject` on the SAM artifact objects, from which CloudFormation reads the uploaded definitions.
+
+  No KMS permissions: the template uses no customer-managed key. The IAM linter parliament 1.6.4 finds nothing in the new statements. Its 4 findings on older lines are false positives: the SAM transform's ARN, whose account is `aws`, and 3 actions newer than its data, which the CloudFormation resource schemas list.
 - [x] **W5.** Run the template locally: `sam build`, then `sam local start-api` against DynamoDB Local, with the end-to-end HTTP test. See "What ran on this machine" below.
 - [x] **W6.** Run the solve state machine in Step Functions Local with a mock configuration. See below.
 
@@ -63,7 +66,7 @@ What the local runs do not show, and why:
 
 - [ ] **A1.** Turn on MFA for the root user. Then stop using root.
 - [ ] **A2.** Create the IAM user `shaadi-deployer` with console access, which `aws login` needs. Attach these policies:
-  - [ ] `shaadi-deployer-deploy`: a customer-managed policy made from `docs/iam/shaadi-deployer-policy.json`, with `ACCOUNT_ID` replaced by your 12-digit account ID (7 places). It covers the current template; extend it first (W4).
+  - [ ] `shaadi-deployer-deploy`: a customer-managed policy made from `docs/iam/shaadi-deployer-policy.json`, with `ACCOUNT_ID` replaced by your 12-digit account ID (8 places). It covers the current template, the state machines included.
   - [ ] `SignInLocalDevelopmentAccess` (AWS managed), for `aws login`.
   - [ ] `AmazonDynamoDBReadOnlyAccess`, `AWSLambda_ReadOnlyAccess`, `CloudWatchLogsReadOnlyAccess` and, once the state machines exist, `AWSStepFunctionsReadOnlyAccess`, for the checks below.
 - [ ] **A3.** Turn on MFA for `shaadi-deployer`.
