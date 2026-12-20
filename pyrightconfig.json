@@ -1,0 +1,6 @@
+{
+  "pythonVersion": "3.12",
+  "extraPaths": ["backend/src", "scripts"],
+  "venvPath": "backend",
+  "venv": ".venv"
+}
