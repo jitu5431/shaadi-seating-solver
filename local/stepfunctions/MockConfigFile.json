@@ -1,0 +1,260 @@
+{
+  "StateMachines": {
+    "shaadi-solve": {
+      "TestCases": {
+        "HappyPath": {
+          "ValidateAndPrepare": "Prepared",
+          "RunAttempt": "AttemptSummaries",
+          "SelectBest": "Selected",
+          "SavePlan": "Saved"
+        },
+        "NoSuchEvent": {
+          "ValidateAndPrepare": "NoSuchEvent"
+        }
+      }
+    }
+  },
+  "MockedResponses": {
+    "Prepared": {
+      "0": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "executionId": "solve-00000000000000000000000000000001",
+            "eventId": "demo",
+            "kind": "solve",
+            "attempts": [
+              {
+                "attempt": 0,
+                "seed": 1,
+                "seconds": 5.0,
+                "iterations": null
+              },
+              {
+                "attempt": 1,
+                "seed": 2,
+                "seconds": 5.0,
+                "iterations": null
+              },
+              {
+                "attempt": 2,
+                "seed": 3,
+                "seconds": 5.0,
+                "iterations": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    "AttemptSummaries": {
+      "0": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "attemptId": "attempt-000",
+            "score": 104,
+            "metrics": {
+              "hard_violations": 0,
+              "families_split": 0,
+              "elders_at_warm": 18,
+              "wheelchair_elders_at_warm": 4,
+              "split_distance_m": 0.0,
+              "iterations": 1250000,
+              "stopped_by": "iterations",
+              "solve_seconds": 0.901
+            }
+          }
+        }
+      },
+      "1": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "attemptId": "attempt-001",
+            "score": 104,
+            "metrics": {
+              "hard_violations": 0,
+              "families_split": 0,
+              "elders_at_warm": 18,
+              "wheelchair_elders_at_warm": 4,
+              "split_distance_m": 0.0,
+              "iterations": 1250000,
+              "stopped_by": "iterations",
+              "solve_seconds": 0.892
+            }
+          }
+        }
+      },
+      "2": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "attemptId": "attempt-002",
+            "score": 104,
+            "metrics": {
+              "hard_violations": 0,
+              "families_split": 0,
+              "elders_at_warm": 18,
+              "wheelchair_elders_at_warm": 4,
+              "split_distance_m": 0.0,
+              "iterations": 1250000,
+              "stopped_by": "iterations",
+              "solve_seconds": 0.936
+            }
+          }
+        }
+      }
+    },
+    "Selected": {
+      "0": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "executionId": "solve-00000000000000000000000000000001",
+            "eventId": "demo",
+            "kind": "solve",
+            "attempts": [
+              {
+                "attempt": 0,
+                "seed": 1,
+                "seconds": 5.0,
+                "iterations": null
+              },
+              {
+                "attempt": 1,
+                "seed": 2,
+                "seconds": 5.0,
+                "iterations": null
+              },
+              {
+                "attempt": 2,
+                "seed": 3,
+                "seconds": 5.0,
+                "iterations": null
+              }
+            ],
+            "results": [
+              {
+                "attemptId": "attempt-000",
+                "score": 104,
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.901
+                }
+              },
+              {
+                "attemptId": "attempt-001",
+                "score": 104,
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.892
+                }
+              },
+              {
+                "attemptId": "attempt-002",
+                "score": 104,
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.936
+                }
+              }
+            ],
+            "bestAttemptId": "attempt-000"
+          }
+        }
+      }
+    },
+    "Saved": {
+      "0": {
+        "Return": {
+          "StatusCode": 200,
+          "Payload": {
+            "version": 1,
+            "score": 104,
+            "bestAttempt": 0,
+            "attempts": [
+              {
+                "attempt": 0,
+                "seed": 1,
+                "status": "solved",
+                "score": 104,
+                "reasons": [],
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.901
+                }
+              },
+              {
+                "attempt": 1,
+                "seed": 2,
+                "status": "solved",
+                "score": 104,
+                "reasons": [],
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.892
+                }
+              },
+              {
+                "attempt": 2,
+                "seed": 3,
+                "status": "solved",
+                "score": 104,
+                "reasons": [],
+                "metrics": {
+                  "hard_violations": 0,
+                  "families_split": 0,
+                  "elders_at_warm": 18,
+                  "wheelchair_elders_at_warm": 4,
+                  "split_distance_m": 0.0,
+                  "iterations": 1250000,
+                  "stopped_by": "iterations",
+                  "solve_seconds": 0.936
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "NoSuchEvent": {
+      "0": {
+        "Throw": {
+          "Error": "WorkflowError",
+          "Cause": "{\"errorMessage\": \"There is no event 'nope'. Create it with POST /events/nope/seed.\", \"errorType\": \"WorkflowError\", \"stackTrace\": []}"
+        }
+      }
+    }
+  }
+}

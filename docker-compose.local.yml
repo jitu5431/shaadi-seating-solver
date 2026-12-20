@@ -2,9 +2,9 @@
 #
 #   scripts/local_aws_up.sh                      start DynamoDB Local and create the tables
 #   scripts/sam_local_api.sh                     the real Lambda handlers in sam local, on port 3000
-#   docker compose -f docker-compose.local.yml down
+#   docker compose -f docker-compose.local.yml --profile stepfunctions down    stop everything
 #
-# DynamoDB Local listens on 127.0.0.1 only. Lambda containers started by sam local join the
+# Both listen on 127.0.0.1 only. Lambda containers started by sam local join the
 # shaadi-local network and reach DynamoDB Local as http://shaadi-dynamodb-local:8000.
 services:
   dynamodb-local:
@@ -14,6 +14,20 @@ services:
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"]
     ports:
       - "127.0.0.1:8000:8000"
+
+  # Optional: docker compose -f docker-compose.local.yml --profile stepfunctions up -d stepfunctions-local
+  # Runs statemachines/solve.asl.json with mocked Lambda responses (scripts/stepfunctions_local.py).
+  stepfunctions-local:
+    image: amazon/aws-stepfunctions-local:latest
+    container_name: shaadi-stepfunctions-local
+    profiles: ["stepfunctions"]
+    environment:
+      SFN_MOCK_CONFIG: /home/StepFunctionsLocal/MockConfigFile.json
+      AWS_DEFAULT_REGION: ap-south-1
+    volumes:
+      - ./local/stepfunctions/MockConfigFile.json:/home/StepFunctionsLocal/MockConfigFile.json:ro
+    ports:
+      - "127.0.0.1:8083:8083"
 
 networks:
   default:
