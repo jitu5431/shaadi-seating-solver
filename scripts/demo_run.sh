@@ -45,7 +45,7 @@ echo "   latest plan: HTTP $status (404: no plan yet)"
 
 echo "== 3. The twelve demo steps in the browser"
 (cd frontend && DEMO_RUN_OUT="$out" DEMO_EVENT="$event" SHAADI_API_URL="$api" \
-  npx playwright test -c playwright.demo.config.ts)
+  npx playwright test -c playwright.demo.config.ts demo-run)
 
 echo "== 4. The records in DynamoDB Local"
 "$python" scripts/check_demo_records.py --endpoint-url "$dynamodb" "$out"

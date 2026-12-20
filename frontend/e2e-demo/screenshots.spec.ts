@@ -1,10 +1,11 @@
-// The screenshots in docs/screenshots/frontend, taken from the real local API and the sample
-// event (synthetic guests). It runs only when asked:
+// The screenshots in docs/screenshots/frontend, taken from the Path A stack (the SAM CLI's
+// local API and DynamoDB Local) with the sample event's synthetic guests. It runs only when
+// asked, with sam local up (scripts/local_aws_up.sh, scripts/sam_local_api.sh):
 //
-//   SCREENSHOTS=1 npx playwright test screenshots
+//   SCREENSHOTS=1 npx playwright test -c playwright.demo.config.ts screenshots
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { API_URL } from '../playwright.config';
+import { DEMO_API_URL as API_URL } from '../playwright.demo.config';
 
 const OUT = fileURLToPath(new URL('../../docs/screenshots/frontend/', import.meta.url));
 const EVENT = 'winter-wedding';
@@ -84,17 +85,14 @@ test('screenshots of the dashboard', async ({ page, browser, request }) => {
   await phone.screenshot({ path: OUT + '10-mobile-view.png' });
   await phone.close();
 
-  // 09: a late party that cannot be seated: the reason, and the plan kept.
-  await page.getByRole('textbox', { name: 'Party name' }).fill('Wheelchair group');
-  for (let i = 1; i < 16; i++) await page.getByRole('button', { name: 'Add a guest' }).click();
-  for (let i = 1; i <= 16; i++) {
-    await page.getByRole('spinbutton', { name: `Guest ${i} age` }).fill('40');
-    await page.getByRole('checkbox', { name: `Guest ${i} uses a wheelchair` }).check();
-  }
+  // 09: a late party that cannot be seated (the prepared example: 16 more wheelchair users),
+  // the reason, and the plan kept.
+  await page.getByRole('button', { name: 'Try an impossible request' }).click();
   await page.getByRole('button', { name: 'Add late RSVP' }).click();
   const failed = page.locator('[data-outcome="failed"]');
   await expect(failed).toBeVisible();
   await failed.evaluate((el) => el.closest('.run')!.scrollIntoView({ block: 'start' }));
   await page.evaluate(() => window.scrollBy(0, -16));
+  await page.mouse.move(0, 0); // not left hovering over a form field
   await page.screenshot({ path: OUT + '09-infeasible-request.png' });
 });
