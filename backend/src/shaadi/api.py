@@ -212,11 +212,21 @@ def _version(req: Request, name: str) -> int | None:
     return int(raw)
 
 
+def _no_event(event_id: str) -> ApiError:
+    return _not_found(f"There is no event {event_id!r}. Create it with POST /events/{event_id}/seed.")
+
+
 def _require_event(store: Store, event_id: str) -> Event:
     event = store.load_event(event_id)
     if event is None:
-        raise _not_found(f"There is no event {event_id!r}. Create it with POST /events/{event_id}/seed.")
+        raise _no_event(event_id)
     return event
+
+
+def _no_plan(store: Store, event_id: str, message: str) -> ApiError:
+    """404 for a plan that is not there, or for the event itself if that does not exist
+    either. The event is read only on this error path."""
+    return _no_event(event_id) if store.load_event(event_id) is None else _not_found(message)
 
 
 def sample_event() -> Event:
@@ -274,7 +284,7 @@ def get_latest_plan(req: Request, svc: Services) -> tuple[int, Any]:
     event_id = _event_id(req)
     plan = svc.store.latest_plan(event_id)
     if plan is None:
-        raise _not_found(f"No plan has been saved for event {event_id!r} yet.")
+        raise _no_plan(svc.store, event_id, f"No plan has been saved for event {event_id!r} yet.")
     return 200, plan
 
 
@@ -355,12 +365,12 @@ def get_diff(req: Request, svc: Services) -> tuple[int, Any]:
     if to_version is None:
         to_plan = svc.store.latest_plan(event_id)
         if to_plan is None:
-            raise _not_found(f"No plan has been saved for event {event_id!r} yet.")
+            raise _no_plan(svc.store, event_id, f"No plan has been saved for event {event_id!r} yet.")
         to_version = int(to_plan["version"])
     else:
         to_plan = svc.store.get_plan(event_id, to_version)
         if to_plan is None:
-            raise _not_found(f"Event {event_id!r} has no plan version {to_version}.")
+            raise _no_plan(svc.store, event_id, f"Event {event_id!r} has no plan version {to_version}.")
     if from_version is None:
         from_version = int(to_plan.get("parentVersion") or to_version - 1)
         if from_version < 1:
