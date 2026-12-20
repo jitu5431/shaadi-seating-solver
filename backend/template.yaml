@@ -300,6 +300,13 @@ Resources:
       Policies:
         - DynamoDBReadPolicy:
             TableName: !Ref PlansTable
+        # With no plan, the handler reads the event to answer 404 no-event or 404 no-plan.
+        - DynamoDBReadPolicy:
+            TableName: !Ref GuestsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref TablesTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref RulesTable
       Events:
         GetLatestPlan:
           Type: HttpApi
@@ -431,6 +438,13 @@ Resources:
                 - dynamodb:GetItem
                 - dynamodb:Query
               Resource: !GetAtt PlansTable.Arn
+        # With no plan, the handler reads the event to answer 404 no-event or 404 no-plan.
+        - DynamoDBReadPolicy:
+            TableName: !Ref GuestsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref TablesTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref RulesTable
       Events:
         GetDiff:
           Type: HttpApi

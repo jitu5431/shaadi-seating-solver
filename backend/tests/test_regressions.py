@@ -111,6 +111,16 @@ def test_the_seed_function_may_read_and_write_every_table_a_reseed_changes():
         assert ("DynamoDBReadPolicy", table) in granted and ("DynamoDBWritePolicy", table) in granted
 
 
+@pytest.mark.parametrize("function", ["GetLatestPlanFunction", "GetDiffFunction"])
+def test_the_plan_readers_may_read_the_event_when_there_is_no_plan(function):
+    """On AWS, GET /plans/latest on a new demo copy answered 500: with no plan, the handler
+    reads the event (to tell no-event from no-plan), but the role could read only the plans
+    table. DynamoDB Local does not enforce IAM, so only the deployed stack showed it."""
+    policies = _template()["Resources"][function]["Properties"]["Policies"]
+    readable = {policy["DynamoDBReadPolicy"]["TableName"] for policy in policies if "DynamoDBReadPolicy" in policy}
+    assert {"GuestsTable", "TablesTable", "RulesTable"} <= readable
+
+
 def test_sam_local_gets_the_real_table_names():
     """Under sam local, !Ref of a table gave its logical id (e.g. GuestsTable), so every call
     failed with "Cannot do operations on a non-existent table". env.local.json sets the real names."""
